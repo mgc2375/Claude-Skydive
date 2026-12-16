@@ -1,0 +1,152 @@
+using System.Text;
+using MultiCursor.Board;
+using MultiCursor.Decide;
+using MultiCursor.Perception;
+using MultiCursor.Uia;
+
+namespace MultiCursor.Daemon.Live;
+
+internal sealed record LiveOptions(int Hands, int Fps, string Folder, string? LayaDirectory, bool UseLaya);
+
+/// <summary>Swaps in the decision model once it has loaded, so the daemon starts at once.</summary>
+internal sealed class SwappableDecider : IDecider
+{
+    private volatile IDecider _inner = new DirectOnlyDecider();
+    public string Name => _inner.Name;
+    public void Set(IDecider d) => _inner = d;
+    public Task<IReadOnlyList<Decision>> DecideAsync(IReadOnlyList<DecisionRequest> requests, CancellationToken ct) => _inner.DecideAsync(requests, ct);
+}
+
+/// <summary>Eyes (frames + UI events), the job board with its hands, the decision model and the live folder.</summary>
+internal sealed class LivePipeline : IDisposable
+{
+    private readonly Arbiter _arbiter;
+    private readonly FrameGrabber _eyes;
+    private readonly UiEventSource? _ui;
+    private readonly SwappableDecider _decider = new();
+    private readonly int _fps;
+    private LayaDecider? _laya;
+
+    public PerceptionHub Hub { get; } = new(new ChangeTracker(cell: 8));
+    public BoardScheduler Board { get; }
+    public LiveFolder Folder { get; }
+    public LiveServices Services { get; }
+
+    public LivePipeline(Arbiter arbiter, LiveOptions o)
+    {
+        _arbiter = arbiter;
+        _fps = o.Fps;
+        // Agents' own markers move constantly; never count them as screen changes.
+        Hub.Ignore = cell => _arbiter.List().Any(c => Intersects(cell, new RectPx(c.Position.X, c.Position.Y, 240, 44)));
+        _eyes = new FrameGrabber(Hub, o.Fps);
+        try
+        {
+            _ui = new UiEventSource((kind, info) => Hub.Add(kind, Describe(kind, info), info.Bounds is { } b ? new[] { b } : null, info));
+        }
+        catch (Exception ex) { Log.Error($"UI Automation unavailable: {ex.Message}"); }
+
+        var hands = new List<int>();
+        for (var i = 1; i <= o.Hands; i++) hands.Add(arbiter.Acquire($"hand {i}", "#888888").Id);
+        Board = new BoardScheduler(arbiter, Hub, hands, _decider, context: Context);
+        Folder = new LiveFolder(o.Folder, Hub, Board, Summary);
+        Services = new LiveServices
+        {
+            Eyes = Hub, Board = Board, Folder = Folder, Render = ClipRenderer.Render,
+            Monitors = () => Daemon.ScreenCapture.Monitors(),
+        };
+        Log.Info($"Live pipeline: {hands.Count} hands, {o.Fps} fps, folder {Folder.Root}.");
+        if (o.UseLaya) _ = Task.Run(() => LoadLaya(o.LayaDirectory));
+    }
+
+    private void LoadLaya(string? explicitDir)
+    {
+        try
+        {
+            var dir = FindCheckpoint(explicitDir);
+            if (dir is null)
+            {
+                Log.Info("No Laya checkpoint found; downloading convaiinnovations/laya (about 843 MB, once).");
+                using (var a = Laya.Agent.Load("convaiinnovations/laya", null!, null!, null!, null!)) dir = a.ModelDirectory;
+            }
+            var onnx = new[] { Path.Combine(dir, "onnx"), Path.Combine(ModelsRoot, "onnx") }.FirstOrDefault(Directory.Exists);
+            string? Model(string f) => onnx is null ? null : File.Exists(Path.Combine(onnx, f)) ? Path.Combine(onnx, f) : null;
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            _laya = new LayaDecider(new LayaOptions { CheckpointDirectory = dir, FastModel = Model("laya.int8.onnx"), ExactModel = Model("laya.onnx") });
+            _decider.Set(_laya);
+            Hub.Add(PerceptionEvent.Note, $"decision model ready: {_laya.Name}, loaded in {sw.ElapsedMilliseconds} ms");
+            Log.Info($"Decision model: {_laya.Name} from {dir} ({sw.ElapsedMilliseconds} ms).");
+        }
+        catch (Exception ex)
+        {
+            Log.Error($"Laya could not load ({ex.Message}); jobs run only when posted as direct.");
+            Hub.Add(PerceptionEvent.Note, "decision model unavailable: only direct jobs run");
+        }
+    }
+
+    public static string ModelsRoot => Path.Combine(DaemonInfo.Directory, "models");
+
+    private static string? FindCheckpoint(string? explicitDir)
+    {
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var candidates = new List<string?>
+        {
+            explicitDir,
+            Path.Combine(ModelsRoot, "laya"),
+            Environment.GetEnvironmentVariable("LAYA_HOME") is { Length: > 0 } lh ? Path.Combine(lh, "convaiinnovations_laya") : null,
+            Path.Combine(home, ".cache", "laya", "convaiinnovations_laya"),
+        };
+        var hf = Path.Combine(home, ".cache", "huggingface", "hub", "models--convaiinnovations--laya", "snapshots");
+        if (Directory.Exists(hf)) candidates.AddRange(new DirectoryInfo(hf).GetDirectories().OrderByDescending(d => d.LastWriteTimeUtc).Select(d => d.FullName));
+        return candidates.FirstOrDefault(d => d is not null
+            && File.Exists(Path.Combine(d, "rl_agent_config.json")) && File.Exists(Path.Combine(d, "tokenizer", "tokenizer.json")));
+    }
+
+    /// <summary>What the decision model is told about the current situation, besides the judgment.</summary>
+    private string? Context()
+    {
+        var recent = Hub.EventsAfter(Math.Max(0, Hub.LatestSeq - 30)).Where(e => e.Ui is not null).TakeLast(3).ToList();
+        return recent.Count == 0 ? null : string.Join("; ", recent.Select(e => e.Text));
+    }
+
+    private static string Describe(string kind, UiInfo i) =>
+        $"{kind.Replace('_', ' ')}: {i.ControlType ?? "element"} '{i.Name ?? i.AutomationId ?? "?"}'" +
+        (i.Window is { } w && w != i.Name ? $" in '{w}'" : "") + (i.Value is { } v ? $" = '{v}'" : "") + (i.Bounds is { } b ? $" at {b}" : "");
+
+    private string Summary()
+    {
+        var sb = new StringBuilder();
+        var jobs = Board.List();
+        sb.AppendLine($"# multi-cursor live state  ({DateTime.Now:HH:mm:ss.fff})");
+        sb.AppendLine();
+        sb.AppendLine($"- decision model: {Board.DeciderName}");
+        sb.AppendLine($"- hands: {string.Join(", ", Board.Hands)}; paused: {_arbiter.PauseReason ?? "no"}");
+        sb.AppendLine($"- eyes: {_fps} frames/s, last grab took {_eyes.LastGrabMs:0} ms");
+        sb.AppendLine();
+        sb.AppendLine("## Open jobs");
+        foreach (var j in jobs.Where(j => !j.Final)) sb.AppendLine($"- {j.Id} [{j.State}] {Short(j.Judgment)}");
+        sb.AppendLine();
+        sb.AppendLine("## Needs a brain");
+        foreach (var j in jobs.Where(j => j.State == JobState.NeedsBrain).TakeLast(10)) sb.AppendLine($"- {j.Id}: {j.Detail}");
+        sb.AppendLine();
+        sb.AppendLine("## Recently finished");
+        foreach (var j in jobs.Where(j => j.Final && j.State != JobState.NeedsBrain).OrderBy(j => j.EndedAt).TakeLast(10))
+            sb.AppendLine($"- {j.Id} [{j.State}] {j.Chosen}: {j.Detail}");
+        sb.AppendLine();
+        sb.AppendLine("## Latest events");
+        foreach (var e in Hub.EventsAfter(Math.Max(0, Hub.LatestSeq - 20))) sb.AppendLine($"- {e.At:HH:mm:ss.fff} {e.Kind}: {e.Text}");
+        return sb.ToString();
+    }
+
+    private static string Short(string s) => s.Length <= 100 ? s : s[..97] + "...";
+
+    private static bool Intersects(RectPx a, RectPx b) => a.X < b.Right && b.X < a.Right && a.Y < b.Bottom && b.Y < a.Bottom;
+
+    public void Dispose()
+    {
+        _eyes.Dispose();
+        _ui?.Dispose();
+        Folder.Dispose();
+        Board.Dispose();
+        _laya?.Dispose();
+    }
+}

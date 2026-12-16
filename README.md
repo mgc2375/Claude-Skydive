@@ -1,11 +1,29 @@
 # multi-cursor
 
-Several independent mouse cursors on one Windows desktop, so several Claude agents can work
-live at the same time. Each one sees the screen, moves its own cursor and clicks, drags and types.
+Claude works a Windows desktop live, with the seeing and thinking separate from the doing:
 
-> **Status: v0.1, not yet run on Windows.** The scheduler, server and agent tools are tested off
-> Windows with a fake input backend (41 tests). The driver is compiled in CI. The daemon, overlay
-> and driver have not been run on a real machine yet. Test on a machine you can reboot.
+* **Eyes** (local, ~15 frames/s): watch the whole screen. They track exactly which areas changed and
+  when they settled, and record Windows UI events (windows, dialogs, menus, focus, field values)
+  as they happen.
+* **Brains** (Claude, one or more): look and judge. Each look is a compressed clip, built like a
+  video encoder: the still screen at low resolution, sharp close-ups of what changed, and the
+  events. Brains post jobs ("door D-14 needs FD30S: set its fire rating") with the candidate
+  actions.
+* **Decision model** (Laya, local, no Python): picks the action for each job, or none. If it is
+  unsure, or the action is destructive and it is not sure enough, the job goes back to a brain.
+* **Hands** (several mice): free hands carry out jobs in parallel. Each action runs as one
+  uninterrupted gesture and is checked before any button goes down.
+* **Live folder** (`%LOCALAPPDATA%\MultiCursor\live`): `state.md`, `events.jsonl`, `clips/`,
+  `jobs/results/`. A brain can also post jobs by dropping JSON into `jobs/inbox/`.
+
+> **Status: not yet run on Windows.** What is tested off Windows:
+> * The scheduler, eyes, clip packing, job board, live folder, server and the agent and brain
+>   tools: 58 tests, with fake screens and hands.
+> * The native decision model matches the Python Laya reference on real model weights (4 parity
+>   tests).
+>
+> Screen capture, UI events, the overlay and the driver are compiled in CI but not run. Test on a
+> machine you can reboot.
 
 ## How it works
 
@@ -44,6 +62,31 @@ live at the same time. Each one sees the screen, moves its own cursor and clicks
 * **Ctrl+Alt+Shift+X** is the emergency stop: drops every queued action, releases every held button and pauses.
 * The tray menu has the same controls.
 
+## The decision model
+
+[Laya](https://huggingface.co/convaiinnovations/laya) (Apache-2.0) is a 421M-parameter encoder.
+It answers "which of these options?" in one forward pass, without generating text. Nothing in it
+runs Python on the PC:
+* **Text preparation:** the official .NET Laya port (tokenizer, question layout, calibration).
+* **The model:** ONNX Runtime, on the GPU through DirectML or on the CPU. It runs int8 first, and
+  any answer below 0.85 confidence is re-decided by the exact fp32 model.
+* **Without the ONNX files:** the pure-C# Laya engine runs the model instead. It gives the same
+  answers, more slowly.
+
+The daemon downloads the checkpoint on first start (about 843 MB). The ONNX files come from the
+`laya-onnx` CI workflow; install them with `scripts\install-models.ps1 -Zip laya-onnx.zip`.
+
+Measured on a 4-core cloud VM, per decision:
+
+| Engine | Time | Result |
+|---|---|---|
+| Python | 350–420 ms | the reference |
+| ONNX fp32 | 400–450 ms | identical |
+| ONNX int8 | 135–155 ms | same choices |
+| Pure C# | 550–700 ms | identical |
+
+See `tools/laya-export/README.md`.
+
 ## Speed
 
 Most of an agent's time goes on model round trips, not input. So:
@@ -80,6 +123,15 @@ The driver is test-signed, so Windows only loads it with test signing on, and th
 Boot off. Shipping it signed for normal machines needs an EV certificate and Microsoft attestation
 signing. `uninstall-driver.ps1` removes it.
 
+## Brain tools (MCP)
+
+* `look(until?, timeout_ms?, budget_tokens?)`: the clip since your last look, plus events and finished jobs.
+* `post_jobs(jobs)`: returns at once. Each job has:
+  * a judgment and options, where each option has steps
+  * `after`, `lane`, `expect`, `destructive` and `direct`, as needed
+* `jobs()`, `cancel_jobs(ids)`.
+* The direct cursor tools (`cursor_*`) still work. A brain only takes a cursor slot if it uses them.
+
 ## Connect agents
 
 Each agent launches its own `multicursor-mcp.exe` with a different name.
@@ -102,6 +154,7 @@ Optional `MULTI_CURSOR_COLOR` (e.g. `#3E63DD`). Start `multicursord.exe` before 
 
 ```
 multicursord.exe [--backend auto|driver|sendinput] [--cursors N] [--hide-markers-in-screenshots]
+                 [--hands N] [--fps N] [--live-dir DIR] [--laya DIR] [--no-laya] [--no-live]
 ```
 
 * `--cursors` sets the cursor count for the SendInput backend; the driver backend uses the driver's count.

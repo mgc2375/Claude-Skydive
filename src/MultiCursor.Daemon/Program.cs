@@ -5,6 +5,7 @@ namespace MultiCursor.Daemon;
 
 /// <summary>
 /// multicursord [--backend auto|driver|sendinput] [--cursors N] [--hide-markers-in-screenshots]
+///              [--hands N] [--fps N] [--live-dir DIR] [--laya DIR] [--no-laya] [--no-live]
 /// One per user session. Start it once; every agent's MCP server connects to it.
 /// </summary>
 internal static class Program
@@ -27,6 +28,7 @@ internal static class Program
         var backendChoice = Arg("--backend", "auto");
         var cursors = int.TryParse(Arg("--cursors", "8"), out var n) ? Math.Clamp(n, 1, 16) : 8;
         var hideMarkers = args.Contains("--hide-markers-in-screenshots");
+        var live = !args.Contains("--no-live");
 
         // Windows rounds sleeps up to its timer tick (often 15.6 ms). 1 ms resolution while the daemon
         // runs makes every short pause (click hold, drag step, settle) take what it says.
@@ -56,9 +58,20 @@ internal static class Program
         using var overlay = new OverlayManager(ui, arbiter, hideMarkers, () => context.ExitThread());
         using var control = new ControlWindow(arbiter);
         using var server = new DaemonServer(arbiter, ScreenCapture.Capture, ScreenCapture.Monitors, Log.Info, Log.Error);
+        Live.LivePipeline? pipeline = null;
+        if (live)
+        {
+            var defaultHands = Math.Min(4, Math.Max(1, backend.MaxCursors - 1));
+            var hands = int.TryParse(Arg("--hands", defaultHands.ToString()), out var h) ? Math.Clamp(h, 1, Math.Max(1, backend.MaxCursors - 1)) : defaultHands;
+            var fps = int.TryParse(Arg("--fps", "15"), out var f) ? f : 15;
+            var folder = Arg("--live-dir", Path.Combine(DaemonInfo.Directory, "live"));
+            pipeline = new Live.LivePipeline(arbiter, new Live.LiveOptions(hands, fps, folder, Arg("--laya", "") is { Length: > 0 } l ? l : null, !args.Contains("--no-laya")));
+            server.Live = pipeline.Services;
+        }
         server.Start();
 
         Application.Run(context);
+        pipeline?.Dispose();
         Log.Info("Exiting.");
         driver?.Dispose();
         TimeEndPeriod(1);

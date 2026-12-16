@@ -1,0 +1,161 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using MultiCursor.Perception;
+
+namespace MultiCursor.Board;
+
+/// <summary>A rendered look: the clip image.</summary>
+public sealed record ClipImage(byte[] Data, string MimeType);
+
+/// <summary>The live pipeline as the server sees it. Null pieces are features that are not running.</summary>
+public sealed class LiveServices
+{
+    public required PerceptionHub Eyes { get; init; }
+    public required BoardScheduler Board { get; init; }
+    public LiveFolder? Folder { get; init; }
+    /// <summary>Renders a clip plan from the screen (Windows: GDI capture).</summary>
+    public required Func<ClipPlan, string, int, ClipImage> Render { get; init; }
+    public required Func<List<RectPx>> Monitors { get; init; }
+}
+
+public static class LiveMethods
+{
+    public const string Look = "look";
+    public const string Post = "jobs.post";
+    public const string List = "jobs.list";
+    public const string Cancel = "jobs.cancel";
+    public static readonly IReadOnlySet<string> All = new HashSet<string> { Look, Post, List, Cancel };
+}
+
+public sealed class LookParams
+{
+    public int? Monitor { get; set; }
+    /// <summary>Image budget in Claude image tokens (about width * height / 750).</summary>
+    public int BudgetTokens { get; set; } = 3000;
+    /// <summary>Wait until any of these happens (or timeout_ms) before looking.</summary>
+    public List<WatchCondition>? Until { get; set; }
+    public int TimeoutMs { get; set; } = 5000;
+    public int MaxEvents { get; set; } = 40;
+    public string Format { get; set; } = "jpeg";
+    public int Quality { get; set; } = 85;
+}
+
+public sealed class LookResult
+{
+    public string ImageBase64 { get; set; } = "";
+    public string MimeType { get; set; } = "";
+    public string? ClipPath { get; set; }
+    /// <summary>The coordinate space for actions: the base view at the top of the image.</summary>
+    public ScreenMapping Mapping { get; set; } = null!;
+    public List<ClipCrop> Crops { get; set; } = new();
+    public object? Waited { get; set; }
+    public List<PerceptionEvent> Events { get; set; } = new();
+    public int EventsDropped { get; set; }
+    public List<JobStatus> Finished { get; set; } = new();
+    public List<JobStatus> Open { get; set; } = new();
+    public List<CursorInfo> Cursors { get; set; } = new();
+    public IReadOnlyList<int> Hands { get; set; } = Array.Empty<int>();
+    public string Decider { get; set; } = "";
+    public string? Paused { get; set; }
+    public long LookMs { get; set; }
+}
+
+public sealed class PostParams
+{
+    public List<JobSpec> Jobs { get; set; } = new();
+}
+
+public sealed class CancelParams
+{
+    public List<string> Ids { get; set; } = new();
+}
+
+/// <summary>What one connection has already been shown, so each look reports only what is new.</summary>
+public sealed class LookState
+{
+    public DateTime LastLook { get; set; } = DateTime.MinValue;
+    public long LastEvent { get; set; } = -1;
+    public long LastResult { get; set; }
+}
+
+public static class LiveApi
+{
+    public static async Task<object> Handle(LiveServices live, Arbiter arbiter, string method, JsonObject? p, LookState look, CancellationToken ct)
+    {
+        T Read<T>() where T : new() => p is null ? new T() : p.Deserialize<T>(Json.Options) ?? new T();
+        switch (method)
+        {
+            case LiveMethods.Post:
+                return new { ids = live.Board.Post(Read<PostParams>().Jobs) };
+            case LiveMethods.List:
+                return new { jobs = live.Board.List(), hands = live.Board.Hands, decider = live.Board.DeciderName };
+            case LiveMethods.Cancel:
+                return new { cancelled = live.Board.Cancel(Read<CancelParams>().Ids) };
+            case LiveMethods.Look:
+                return await Look(live, arbiter, Read<LookParams>(), look, ct).ConfigureAwait(false);
+            default:
+                throw new GestureException(ErrorCodes.UnknownMethod, $"Unknown method '{method}'.");
+        }
+    }
+
+    private static async Task<LookResult> Look(LiveServices live, Arbiter arbiter, LookParams p, LookState look, CancellationToken ct)
+    {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var monitors = live.Monitors();
+        var index = p.Monitor ?? 0;
+        if (index < 0 || index >= monitors.Count)
+            throw new GestureException(ErrorCodes.BadRequest, $"monitor {index} does not exist; there are {monitors.Count}.");
+        var monitor = monitors[index];
+
+        object? waited = null;
+        if (p.Until is { Count: > 0 } until)
+        {
+            var r = await live.Eyes.WaitAsync(until, TimeSpan.FromMilliseconds(Math.Clamp(p.TimeoutMs, 0, 120_000)), ct).ConfigureAwait(false);
+            waited = new { met = r.Met, condition = r.Description, ms = r.ElapsedMs };
+        }
+
+        var first = look.LastLook == DateTime.MinValue;
+        var since = first ? DateTime.UtcNow : look.LastLook;
+        var all = live.Eyes.EventsAfter(look.LastEvent, PerceptionHub.MaxEvents);
+        var events = all.TakeLast(Math.Clamp(p.MaxEvents, 0, 500)).ToList();
+        var changed = first ? Array.Empty<RectPx>() : live.Eyes.Changes.ChangedSince(since, monitor);
+        var priority = all.Where(e => e.Ui?.Bounds is not null && e.Kind is UiKinds.WindowOpened or UiKinds.MenuOpened or UiKinds.Focus)
+            .Select(e => e.Ui!.Bounds!.Value).ToList();
+        var plan = ClipPlanner.Plan(monitor, changed, priority, p.BudgetTokens);
+        var format = p.Format?.ToLowerInvariant() == "png" ? "png" : "jpeg";
+        var image = await Task.Run(() => live.Render(plan, format, Math.Clamp(p.Quality, 50, 100)), ct).ConfigureAwait(false);
+
+        var finished = live.Board.FinishedAfter(look.LastResult).ToList();
+        var result = new LookResult
+        {
+            ImageBase64 = Convert.ToBase64String(image.Data),
+            MimeType = image.MimeType,
+            Mapping = plan.Base,
+            Crops = plan.Crops.ToList(),
+            Waited = waited,
+            Events = events,
+            EventsDropped = all.Count - events.Count,
+            Finished = finished,
+            Open = live.Board.List(includeFinished: false).ToList(),
+            Cursors = arbiter.List().ToList(),
+            Hands = live.Board.Hands,
+            Decider = live.Board.DeciderName,
+            Paused = arbiter.PauseReason,
+        };
+        if (live.Folder is { } folder)
+        {
+            try
+            {
+                result.ClipPath = folder.WriteClip(image.Data, format == "png" ? ".png" : ".jpg",
+                    new { mapping = plan.Base, crops = plan.Crops, events = events.Count });
+            }
+            catch { /* the folder is a convenience; the look still succeeds */ }
+        }
+
+        look.LastLook = DateTime.UtcNow;
+        look.LastEvent = all.Count > 0 ? all[^1].Seq : Math.Max(look.LastEvent, live.Eyes.LatestSeq);
+        look.LastResult = Math.Max(look.LastResult, finished.Select(f => f.ResultSeq).DefaultIfEmpty(0).Max());
+        result.LookMs = sw.ElapsedMilliseconds;
+        return result;
+    }
+}

@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The decision model (Laya) with no Python anywhere at run time:
+       - text preparation (tokenizer, question layout, calibration settings) from the official
+         .NET Laya port, so it matches the Python reference exactly;
+       - the model itself on ONNX Runtime (native C++): an int8 fast path, confirmed by the exact
+         fp32 model whenever the fast one is not clearly sure;
+       - or, with no ONNX files present, the pure managed Laya engine.
+       The host picks ONNX Runtime's native build (CPU, or DirectML for any GPU on Windows). -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>MultiCursor.Decide</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Laya" Version="26.10.6503" />
+    <PackageReference Include="Microsoft.ML.OnnxRuntime.Managed" Version="1.24.4" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\MultiCursor.Core\MultiCursor.Core.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="MultiCursor.Decide.Tests" />
+  </ItemGroup>
+</Project>

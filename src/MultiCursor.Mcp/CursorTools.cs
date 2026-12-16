@@ -199,7 +199,7 @@ public static class CursorTools
         public int? Ms { get; set; }
     }
 
-    private static Gesture BuildStep(CursorSession s, SequenceStep st, int index)
+    internal static Gesture BuildStep(CursorSession s, SequenceStep st, int index)
     {
         try
         {
@@ -329,7 +329,7 @@ public static class CursorTools
         return x < 0 || y < 0 || x >= m.ImageWidth || y >= m.ImageHeight ? "off this screenshot" : $"({x:0}, {y:0})";
     }
 
-    private static MouseButton ParseButton(string b) => b.Trim().ToLowerInvariant() switch
+    internal static MouseButton ParseButton(string b) => b.Trim().ToLowerInvariant() switch
     {
         "left" or "" => MouseButton.Left,
         "right" => MouseButton.Right,

@@ -27,26 +27,24 @@ await builder.Build().RunAsync();
 internal static class ServerText
 {
     public const string Instructions = """
-        multi-cursor gives you your own mouse cursor on a Windows desktop that other agents are using at the same time.
-        Your cursor is drawn on screen as a coloured arrow with your name; theirs are drawn too.
+        multi-cursor lets you work a Windows desktop live, with the seeing and thinking separate from the doing.
 
-        How to work:
-        1. cursor_screenshot first. All coordinates are pixel positions in your latest screenshot.
-        2. Act. Each action runs as one uninterrupted unit: other agents' clicks never land in the middle of yours.
-        3. Look before and after every action that matters. Other agents change the screen between your screenshots.
+        You are a BRAIN: you look and you judge. Hands (several mice) do the clicking, in parallel, and a fast
+        decision model on the PC turns each of your judgments into the right action.
 
-        For speed (every tool call costs a round trip):
-        - When you know the next several steps, do them in ONE cursor_sequence call (click, type, keys, wait, drag...),
-          which also returns a screenshot at the end.
-        - Otherwise pass screenshot_after: true instead of calling cursor_screenshot separately.
-        - Use cursor_zoom only when you cannot read something; screenshots are JPEG unless you ask for png.
+        Work like this:
+        1. look: see what happened since your last look (screen + sharp close-ups of what changed + events +
+           your jobs' results). Pass until: [...] to wait for something (a dialog, the screen settling)
+           instead of guessing delays. Coordinates are pixel positions in the TOP part of the latest look.
+        2. post_jobs: for each thing that should happen, post a job: your judgment in plain words, and the
+           candidate actions (each a list of steps). The decision model picks one, or none if your judgment
+           does not call for any, and a free hand does it. post_jobs returns at once: keep looking and
+           thinking while hands work. Use after for order, lane for things in the same window, expect to
+           have the result checked, destructive for anything that deletes, overwrites or sends.
+        3. look again: finished jobs, and NEEDS YOU for jobs the decision model was unsure about.
 
-        Rules of the shared desktop:
-        - The keyboard and the focused window are shared. Always give focus_x/focus_y to cursor_type and cursor_keys
-          when the target is a field, so the click and the typing happen together.
-        - Holding a button (cursor_press) blocks every other agent. Prefer cursor_drag. Release quickly.
-        - If a person touches the mouse or keyboard, everyone waits; if the person pauses agents, actions wait and
-          eventually fail with "paused". Do not retry in a loop: report it.
-        - If the pointer does not land where asked, nothing is pressed and you get an error. Take a new screenshot.
+        Rules: the keyboard and focused window are shared, so every typing step belongs in the same option as
+        the click that focuses the field. Touching the real mouse pauses everything; Ctrl+Alt+Shift+X stops all.
+        The cursor_* tools still let you drive one cursor directly when you need to.
         """;
 }

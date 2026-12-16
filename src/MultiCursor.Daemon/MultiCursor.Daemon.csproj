@@ -3,7 +3,7 @@
        clients on 127.0.0.1. Windows only (builds, but cannot run, elsewhere). -->
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <TargetFramework>net8.0-windows</TargetFramework>
+    <TargetFramework>net10.0-windows</TargetFramework>
     <UseWindowsForms>true</UseWindowsForms>
     <RootNamespace>MultiCursor.Daemon</RootNamespace>
     <AssemblyName>multicursord</AssemblyName>
@@ -12,5 +12,11 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\MultiCursor.Core\MultiCursor.Core.csproj" />
+    <ProjectReference Include="..\MultiCursor.Decide\MultiCursor.Decide.csproj" />
+    <ProjectReference Include="..\MultiCursor.Uia\MultiCursor.Uia.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- ONNX Runtime's native build with DirectML: runs the decision model on any GPU, or on the CPU. -->
+    <PackageReference Include="Microsoft.ML.OnnxRuntime.DirectML" Version="1.24.4" />
   </ItemGroup>
 </Project>

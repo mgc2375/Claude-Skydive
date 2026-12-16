@@ -48,14 +48,18 @@ public sealed class DaemonClient : IAsyncDisposable
             await EnsureConnectedAsync(ct);
             try
             {
+                // A cursor is taken only by agents that drive one; brains that post jobs need none.
+                if (method == Methods.Gesture && Cursor is null) await AcquireAsync(ct);
                 return await SendAsync<T>(method, parameters, ct);
             }
             catch (Exception ex) when (ex is IOException or SocketException or EndOfStreamException or ObjectDisposedException)
             {
                 // The daemon went away mid-session: reconnect once, with a new cursor.
+                var hadCursor = Cursor is not null;
                 Drop();
                 await EnsureConnectedAsync(ct);
-                Notice = $"The multi-cursor daemon restarted; this agent now has cursor {Cursor?.Id}. Take a new screenshot.";
+                if (hadCursor || method == Methods.Gesture) await AcquireAsync(ct);
+                Notice = "The multi-cursor daemon restarted" + (Cursor is null ? "" : $"; this agent now has cursor {Cursor.Id}") + ". Look again before acting.";
                 return await SendAsync<T>(method, parameters, ct);
             }
         }
@@ -83,8 +87,10 @@ public sealed class DaemonClient : IAsyncDisposable
         _tcp = tcp;
         _stream = tcp.GetStream();
         Hello = await SendAsync<HelloResult>(Methods.Hello, null, ct);
-        Cursor = await SendAsync<CursorInfo>(Methods.Acquire, new AcquireParams { Name = _name, Color = _color }, ct);
     }
+
+    private async Task AcquireAsync(CancellationToken ct) =>
+        Cursor = await SendAsync<CursorInfo>(Methods.Acquire, new AcquireParams { Name = _name, Color = _color }, ct);
 
     private async Task<T> SendAsync<T>(string method, object? parameters, CancellationToken ct)
     {

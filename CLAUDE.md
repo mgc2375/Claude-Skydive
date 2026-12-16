@@ -11,3 +11,15 @@ Rules for working in this repo.
 * Agents' coordinates are screenshot pixels. Only `ScreenMapping` turns them into screen pixels.
 * Build: `dotnet build MultiCursor.sln -c Release`. Test: `dotnet test tests/MultiCursor.Tests`. The driver only builds on Windows with the WDK (see CI).
 * Never claim something works on Windows unless it was run there; CI only compiles the Windows parts.
+* The live pipeline is in `src/MultiCursor.Core/Perception` and `src/MultiCursor.Core/Board`:
+  * eyes: `PerceptionHub`, `ChangeTracker`, `ClipPlanner`
+  * the job board: `BoardScheduler`
+  * the folder: `LiveFolder`
+  * the API: `LiveApi`
+
+  All of it is testable here. `src/MultiCursor.Decide` is the Laya decider (.NET 10).
+  `src/MultiCursor.Uia` holds the UI Automation events.
+* The decision model must stay Python-free at run time. Python exists only in `tools/laya-export` (CI). If the Laya version, the
+  checkpoint or the prompt the board sends changes, regenerate `tests/MultiCursor.Decide.Tests/laya-golden.json` and run the
+  parity tests with `LAYA_CHECKPOINT` (and `LAYA_ONNX_DIR`) set.
+* A decision below the policy thresholds never acts: it goes back to a brain (`NeedsBrain`). Destructive options need the higher threshold.
