@@ -218,13 +218,16 @@ public static class BrainTools
         [Description("If this playbook succeeds, save it as a routine under this name. Write {{name}} in its text for values that change.")]
         public string? SaveAs { get; set; }
         public string? SaveDescription { get; set; }
+        [Description("true: all steps at once (only ui steps: fill a form, tick a column of boxes in one go).")]
+        public bool? Parallel { get; set; }
         public bool? Destructive { get; set; }
     }
 
     public sealed class ConditionInput
     {
         [Description("changed (an area changes), stable (an area stays still for ms), ui (a window/menu/focus/value event), " +
-                     "seen (text or a remembered image is on screen), gone (it is not).")]
+                     "seen (text, a remembered image or a control is on screen), gone (it is not), " +
+                     "control (a control, asked of the app, is in a state: enabled, value_equals / value_contains, toggled, selected, expanded; present: false = gone).")]
         public string Type { get; set; } = "";
         [Description("seen/gone: the text to look for (read on the PC, no image needed).")]
         public string? Text { get; set; }
@@ -244,6 +247,14 @@ public static class BrainTools
         public string? ControlType { get; set; }
         public string? WindowContains { get; set; }
         public string? ValueContains { get; set; }
+        [Description("control: wait for this exact value (ignoring case).")]
+        public string? ValueEquals { get; set; }
+        public bool? Enabled { get; set; }
+        public bool? Toggled { get; set; }
+        public bool? Selected { get; set; }
+        public bool? Expanded { get; set; }
+        [Description("control: false = wait until no such control exists (a dialog closed).")]
+        public bool? Present { get; set; }
     }
 
     public sealed class PostResult { public List<string> Ids { get; set; } = new(); }
@@ -270,7 +281,7 @@ public static class BrainTools
                 return new JobOption
                 {
                     Name = o.Name, Description = o.Description, Destructive = o.Destructive ?? false,
-                    Do = o.Steps is { Length: > 0 } st ? Gesture(s, st) : null,
+                    Do = o.Steps is { Length: > 0 } st ? Gesture(s, st, o.Parallel ?? false) : null,
                     Run = o.Playbook is { Length: > 0 } pb ? new Board.Playbook
                     {
                         TimeoutMs = o.PlaybookTimeoutMs ?? 60_000,
@@ -297,10 +308,10 @@ public static class BrainTools
         };
     }
 
-    private static Gesture Gesture(CursorSession s, CursorTools.SequenceStep[] steps)
+    private static Gesture Gesture(CursorSession s, CursorTools.SequenceStep[] steps, bool parallel = false)
     {
         var built = steps.Select((st, k) => CursorTools.BuildStep(s, st, k)).ToList();
-        return built.Count == 1 && built[0] is not WaitGesture ? built[0] : new SequenceGesture { Steps = built, Atomic = true };
+        return built.Count == 1 && built[0] is not WaitGesture ? built[0] : new SequenceGesture { Steps = built, Atomic = true, Parallel = parallel };
     }
 
     private static PlayStep ToPlayStep(CursorSession s, PlayStepInput p, string where)
@@ -343,7 +354,13 @@ public static class BrainTools
                     ? throw new DaemonException(ErrorCodes.BadRequest, $"condition {index + 1}: seen/gone needs text, image or element (one of them).")
                     : new Sight.Target { Text = c.Text, Image = c.Image, Element = c.Element, Region = Region() },
             },
-            _ => throw new DaemonException(ErrorCodes.BadRequest, $"condition {index + 1}: type is changed, stable, ui, seen or gone."),
+            "control" => new ControlCondition
+            {
+                Element = c.Element ?? throw new DaemonException(ErrorCodes.BadRequest, $"condition {index + 1}: control needs element."),
+                Region = Region(), Present = c.Present ?? true, Enabled = c.Enabled, ValueContains = c.ValueContains, ValueEquals = c.ValueEquals,
+                Toggled = c.Toggled, Selected = c.Selected, Expanded = c.Expanded,
+            },
+            _ => throw new DaemonException(ErrorCodes.BadRequest, $"condition {index + 1}: type is changed, stable, ui, seen, gone or control."),
         };
     }
 

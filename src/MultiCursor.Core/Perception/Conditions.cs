@@ -8,6 +8,7 @@ namespace MultiCursor.Perception;
 [JsonDerivedType(typeof(StableCondition), "stable")]
 [JsonDerivedType(typeof(UiCondition), "ui")]
 [JsonDerivedType(typeof(SeenCondition), "seen")]
+[JsonDerivedType(typeof(ControlCondition), "control")]
 public abstract class WatchCondition
 {
     [JsonIgnore] public abstract string Describe { get; }
@@ -70,4 +71,42 @@ public sealed class SeenCondition : WatchCondition
     public MultiCursor.Sight.Target Target { get; set; } = null!;
     public bool Present { get; set; } = true;
     public override string Describe => $"{Target.Describe} {(Present ? "on screen" : "gone")}";
+}
+
+/// <summary>
+/// A control, as the app describes it, is in a given state: there (or gone), enabled, holding a
+/// value, ticked, selected, open. Asked of the app directly, so it sees what pixels cannot (a value
+/// on a hidden tab, a button that only looks enabled).
+/// </summary>
+public sealed class ControlCondition : WatchCondition
+{
+    public MultiCursor.Access.UiQuery Element { get; set; } = new();
+    public int[]? Region { get; set; }
+    /// <summary>False: wait until no such control exists.</summary>
+    public bool Present { get; set; } = true;
+    public bool? Enabled { get; set; }
+    public string? ValueContains { get; set; }
+    public string? ValueEquals { get; set; }
+    public bool? Toggled { get; set; }
+    public bool? Selected { get; set; }
+    public bool? Expanded { get; set; }
+
+    public override string Describe =>
+        Element.Describe + (!Present ? " gone" :
+            string.Concat(
+                Enabled is { } e ? (e ? " enabled" : " disabled") : "",
+                ValueEquals is not null ? $" = '{ValueEquals}'" : "",
+                ValueContains is not null ? $" value ~'{ValueContains}'" : "",
+                Toggled is { } t ? (t ? " ticked" : " unticked") : "",
+                Selected == true ? " selected" : Selected == false ? " not selected" : "",
+                Expanded is { } x ? (x ? " open" : " closed") : "") is { Length: > 0 } st ? st : " present");
+
+    /// <summary>Does this control (one of the matches) satisfy the state?</summary>
+    public bool StateHolds(MultiCursor.Access.UiElement e) =>
+        (Enabled is null || e.Enabled == Enabled) &&
+        (ValueEquals is null || string.Equals((e.Value ?? "").Trim(), ValueEquals.Trim(), StringComparison.OrdinalIgnoreCase)) &&
+        (ValueContains is null || (e.Value ?? "").Contains(ValueContains, StringComparison.OrdinalIgnoreCase)) &&
+        (Toggled is null || e.Toggled == Toggled) &&
+        (Selected is null || (e.Selected ?? false) == Selected) &&
+        (Expanded is null || e.Expanded == Expanded);
 }

@@ -291,4 +291,83 @@ public class AccessTests
         Assert.Empty(rig.Backend.Events); // no pointer, no focus needed
         Assert.Contains(seen, s => s.Contains("Elements were joined") && s.Contains("buttons: OK"));
     }
+
+    [Fact]
+    public async Task A_playbook_waits_for_a_control_state_the_screen_cannot_show_reliably()
+    {
+        using var rig = new Rig();
+        var eyes = new PerceptionHub { Access = rig.App };
+        var ok = rig.App.Add("ok", "OK", "button", new RectPx(100, 100, 80, 24), UiAction.Invoke);
+        ok.Enabled = false;
+        var field = rig.App.Add("w", "Width", "edit", new RectPx(100, 200, 200, 24), UiAction.SetValue);
+        _ = Task.Delay(200).ContinueWith(_ => { ok.Enabled = true; field.Value = "900"; });
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var r = await eyes.WaitAsync(new WatchCondition[]
+        {
+            new ControlCondition { Element = new UiQuery { Name = "OK", Role = "button" }, Enabled = true },
+        }, TimeSpan.FromSeconds(3));
+        Assert.True(r.Met);
+        Assert.InRange(sw.ElapsedMilliseconds, 150, 1500);
+        Assert.Contains("enabled", r.Description);
+
+        var value = await eyes.WaitAsync(new WatchCondition[] { new ControlCondition { Element = new UiQuery { Name = "Width" }, ValueEquals = "900" } }, TimeSpan.FromSeconds(1));
+        Assert.True(value.Met);
+
+        lock (rig.App.Controls) rig.App.Controls.Remove(ok);
+        var gone = await eyes.WaitAsync(new WatchCondition[] { new ControlCondition { Element = new UiQuery { Name = "OK" }, Present = false } }, TimeSpan.FromSeconds(1));
+        Assert.True(gone.Met);
+        var never = await eyes.WaitAsync(new WatchCondition[] { new ControlCondition { Element = new UiQuery { Name = "Width" }, ValueEquals = "1" } }, TimeSpan.FromMilliseconds(250));
+        Assert.False(never.Met);
+    }
+
+    [Fact]
+    public void Control_conditions_travel_as_json()
+    {
+        var c = Json.Deserialize<WatchCondition>("""{"type":"control","element":{"name":"Apply"},"enabled":true}""");
+        Assert.True(Assert.IsType<ControlCondition>(c).Enabled);
+        Assert.Equal("control 'Apply' enabled", c.Describe);
+    }
+
+    [Fact]
+    public async Task A_whole_form_is_filled_at_once()
+    {
+        using var rig = new Rig();
+        rig.App.DelayMs = 100;
+        for (var i = 0; i < 12; i++) rig.App.Add($"{i}", $"Param {i}", "edit", new RectPx(100, 100 + i * 30, 200, 24), UiAction.SetValue);
+        var form = new SequenceGesture { Parallel = true };
+        for (var i = 0; i < 12; i++) form.Steps.Add(new UiGesture { Element = new UiQuery { Name = $"Param {i}", Exact = true }, Action = UiAction.SetValue, Value = $"v{i}" });
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var r = await rig.Arbiter.RunAsync(rig.A, form);
+        Assert.True(sw.ElapsedMilliseconds < 600, $"{sw.ElapsedMilliseconds} ms for 12 x 100 ms: they took turns");
+        Assert.Equal(Enumerable.Range(0, 12).Select(i => $"v{i}"), rig.App.Controls.Select(x => x.Value));
+        Assert.Contains("12 control action(s) at once", r.Gesture);
+    }
+
+    [Fact]
+    public async Task One_wrong_name_in_a_form_fails_that_field_only_and_says_so()
+    {
+        using var rig = new Rig();
+        rig.App.Add("a", "Height", "edit", new RectPx(100, 100, 200, 24), UiAction.SetValue);
+        rig.App.Add("b", "Width", "edit", new RectPx(100, 140, 200, 24), UiAction.SetValue);
+        var ex = await Assert.ThrowsAsync<GestureException>(() => rig.Arbiter.RunAsync(rig.A, new SequenceGesture
+        {
+            Parallel = true,
+            Steps =
+            {
+                new UiGesture { Element = new UiQuery { Name = "Height" }, Action = UiAction.SetValue, Value = "3000" },
+                new UiGesture { Element = new UiQuery { Name = "Depth" }, Action = UiAction.SetValue, Value = "1" },
+                new UiGesture { Element = new UiQuery { Name = "Width" }, Action = UiAction.SetValue, Value = "200" },
+            },
+        }));
+        Assert.Contains("1 of 3 failed", ex.Message);
+        Assert.Contains("step 2", ex.Message);
+        Assert.Contains("The other 2 were done", ex.Message);
+        Assert.Equal(new[] { "3000", "200" }, rig.App.Controls.Select(x => x.Value));
+
+        var mixed = await Assert.ThrowsAsync<GestureException>(() => rig.Arbiter.RunAsync(rig.A, new SequenceGesture
+        {
+            Parallel = true, Steps = { new UiGesture { Element = new UiQuery { Name = "Height" } }, new ClickGesture { X = 5, Y = 5 } },
+        }));
+        Assert.Contains("only ui steps", mixed.Message);
+    }
 }

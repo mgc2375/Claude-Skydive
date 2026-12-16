@@ -224,6 +224,7 @@ public sealed class Arbiter : IDisposable
             throw new GestureException(ErrorCodes.BadRequest, "wait is only a sequence step.");
         var r = route ?? RouteOf(cursor);
         if (gesture is UiGesture ui) return RunAccessAsync(cursor, ui, ui, ct);
+        if (gesture is SequenceGesture { Parallel: true } together) return RunTogetherAsync(cursor, together, ct);
         if (gesture is SequenceGesture mixed && mixed.Steps.Any(st => st is UiGesture)) return RunMixedAsync(cursor, mixed, r, ct);
         if (r == InputRoute.Access)
         {
@@ -289,6 +290,28 @@ public sealed class Arbiter : IDisposable
         }
         var c = Get(cursor) ?? throw new GestureException(ErrorCodes.NoCursor, "The cursor was released.");
         return new GestureResult(cursor, seq.Describe, c.Position, c.Held, waited, sw.ElapsedMilliseconds);
+    }
+
+    /// <summary>
+    /// Ui steps all at once (filling a form, ticking a column of boxes). Every step is tried; the
+    /// reply says which failed, so the others are not lost to one bad name.
+    /// </summary>
+    private async Task<GestureResult> RunTogetherAsync(int cursor, SequenceGesture seq, CancellationToken ct)
+    {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var runs = seq.Steps.Select(st => RunAccessAsync(cursor, (UiGesture)st, st, ct)).ToList();
+        try { await Task.WhenAll(runs).ConfigureAwait(false); }
+        catch { /* each is reported below */ }
+        var failed = runs.Select((t, i) => (t, i)).Where(x => !x.t.IsCompletedSuccessfully).ToList();
+        if (failed.Count > 0)
+        {
+            ct.ThrowIfCancellationRequested();
+            var why = failed.Select(x => $"step {x.i + 1} ({seq.Steps[x.i].Describe}): {x.t.Exception?.GetBaseException().Message}");
+            throw new GestureException(failed.Any(x => x.t.Exception?.GetBaseException() is GestureException { Code: ErrorCodes.Paused }) ? ErrorCodes.Paused : ErrorCodes.Failed,
+                $"{failed.Count} of {runs.Count} failed - {string.Join("; ", why)}. The other {runs.Count - failed.Count} were done.");
+        }
+        var c = Get(cursor) ?? throw new GestureException(ErrorCodes.NoCursor, "The cursor was released.");
+        return new GestureResult(cursor, $"{seq.Describe} (accessibility)", c.Position, c.Held, runs.Max(t => t.Result.WaitedMs), sw.ElapsedMilliseconds);
     }
 
     /// <summary>Wait while paused or a person is at the mouse; the waited milliseconds.</summary>
@@ -521,6 +544,8 @@ public sealed class Arbiter : IDisposable
                     break;
                 case SequenceGesture seq:
                     if (seq.Steps.Count is 0 or > 100) throw new GestureException(ErrorCodes.BadRequest, "a sequence has 1-100 steps.");
+                    if (seq.Parallel && seq.Steps.Any(st => st is not UiGesture))
+                        throw new GestureException(ErrorCodes.BadRequest, "only ui steps can run all at once (pointer and keyboard steps take turns).");
                     for (var i = 0; i < seq.Steps.Count; i++)
                     {
                         var step = seq.Steps[i];

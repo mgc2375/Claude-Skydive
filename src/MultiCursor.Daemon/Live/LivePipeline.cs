@@ -64,6 +64,7 @@ internal sealed class LivePipeline : IDisposable
         Finder = new MultiCursor.Sight.Finder(new Sight.GdiScreenReader(), ocr, Hub,
             () => Daemon.ScreenCapture.Monitors().FirstOrDefault());
         Finder.Access = arbiter.Access?.Reader;
+        Hub.Access = arbiter.Access?.Reader;
         Hub.Finder = Finder;
         arbiter.Finder = Finder;
         _sight = ocr is null ? $"images only ({ocrWhy})" : ocrWhy;

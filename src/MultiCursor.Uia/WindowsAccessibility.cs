@@ -69,7 +69,7 @@ namespace MultiCursor.Uia
                 return known is null ? Array.Empty<UiElement>() : new[] { Describe(known) };
             }
             var hits = new List<UiElement>();
-            foreach (var (scope, title) in Scopes(q.Window, region))
+            foreach (var (scope, title, foreground) in Scopes(q.Window, region))
             {
                 AutomationElementCollection all;
                 using (_cache.Activate()) all = scope.FindAll(TreeScope.Descendants, Narrow(q));
@@ -81,6 +81,9 @@ namespace MultiCursor.Uia
                     hits.Add(d);
                 }
                 if (hits.Count >= 500) break;
+                // "The OK button" means the one in the window being worked in: when the foreground
+                // window has it, the rest of the desktop is not searched at all (much faster).
+                if (foreground && q.Window is null && region is null && hits.Count > 0) break;
             }
             return hits.OrderBy(h => (h.Bounds?.Y ?? 0) / 8).ThenBy(h => h.Bounds?.X ?? 0).Take(max).ToList();
         }, ct);
@@ -194,19 +197,24 @@ namespace MultiCursor.Uia
             catch (System.Runtime.InteropServices.COMException ex) { throw new NotAccessibleException($"the app's accessibility layer failed ({ex.Message})."); }
         }
 
-        private static IEnumerable<(AutomationElement Element, string Title)> Scopes(string? window, RectPx? region)
+        private static IEnumerable<(AutomationElement Element, string Title, bool Foreground)> Scopes(string? window, RectPx? region)
         {
             var root = AutomationElement.RootElement;
-            var windows = root.FindAll(TreeScope.Children, Condition.TrueCondition);
-            foreach (AutomationElement w in windows)
+            var windows = root.FindAll(TreeScope.Children, Condition.TrueCondition).Cast<AutomationElement>().ToList();
+            // The foreground window first.
+            var fg = NativeMethods.GetForegroundWindow();
+            var fgIndex = fg == IntPtr.Zero ? -1 : windows.FindIndex(w => { try { return w.Current.NativeWindowHandle == fg.ToInt32(); } catch { return false; } });
+            if (fgIndex > 0) { var top = windows[fgIndex]; windows.RemoveAt(fgIndex); windows.Insert(0, top); }
+            for (var k = 0; k < windows.Count; k++)
             {
+                var w = windows[k];
                 string name;
                 System.Windows.Rect r;
                 try { name = w.Current.Name ?? ""; r = w.Current.BoundingRectangle; }
                 catch (ElementNotAvailableException) { continue; }
                 if (window is not null && name.IndexOf(window, StringComparison.OrdinalIgnoreCase) < 0) continue;
                 if (region is { } want && !r.IsEmpty && !Overlaps(want, ToRect(r))) continue;
-                yield return (w, name);
+                yield return (w, name, k == 0 && fgIndex >= 0);
             }
         }
 

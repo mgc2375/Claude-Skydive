@@ -58,7 +58,9 @@ internal static class ServerText
           values and states as text, with no image. A step with action ui (or ui_do) presses, ticks, picks, opens or
           sets a control through the app itself: no pointer, no focus, no waiting for other hands, so dozens can
           run at once. Any step can aim at a control with element instead of x/y or text. Where an app does not
-          describe a control (canvases, drawing views), use the mice as usual; windows that refuse direct input
+          describe a control (canvases, drawing views), use the mice as usual. Wait on a control's state with a
+          control condition (enabled, value_equals, toggled, present: false), and fill a whole form in one step
+          with parallel: true on an option of ui steps; windows that refuse direct input
           fall back to the accessibility layer automatically.
         - Playbooks recover from surprises on their own (a warning to accept, a dialog to dismiss, a retry);
           you only see the ones the decision model was unsure about.

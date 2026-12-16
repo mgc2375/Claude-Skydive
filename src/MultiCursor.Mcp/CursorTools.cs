@@ -175,9 +175,10 @@ public static class CursorTools
                      "ui (element or x, y; ui_action?; value?: act on a control through the app itself, no pointer), " +
                      "wait (ms). Instead of x/y, click/hover/scroll/type/keys can name a control with element. 1-100 steps.")] SequenceStep[] steps,
         [Description("true (default): nothing interleaves; false: each step takes its turn with other agents.")] bool atomic = true,
+        [Description("true: run all steps at the same time (only ui steps: fill many fields, tick many boxes at once).")] bool parallel = false,
         [Description(After)] bool screenshot_after = true,
         CancellationToken ct = default) =>
-        Act(s, () => new SequenceGesture { Atomic = atomic, Steps = steps.Select((st, i) => BuildStep(s, st, i)).ToList() }, screenshot_after, ct);
+        Act(s, () => new SequenceGesture { Atomic = atomic, Parallel = parallel, Steps = steps.Select((st, i) => BuildStep(s, st, i)).ToList() }, screenshot_after, ct);
 
     public sealed class SequenceStep
     {

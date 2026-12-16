@@ -298,6 +298,11 @@ layer (Windows UI Automation), used for what it is good at:
   of x/y or text. The PC takes its exact bounds when the step runs.
 - **Fallback**: on the `auto` route, a window that refuses direct input (elevated, 32-bit) gets the
   click or typing through accessibility before falling back to the shared real cursor.
+- **Waiting on controls**: a `control` condition waits until a control, asked of the app, is in a
+  state: enabled, holding a value (`value_equals` / `value_contains`), ticked, selected, open, or gone.
+  It works in `look`'s `until`, playbook waits, `when` and `expect`.
+- **Whole forms at once**: a sequence (or job option) with `parallel: true` runs all its ui steps at
+  the same time. A wrong name fails only that field, and the reply says which one.
 - **Recovery**: dialogs are read from the app's own description (exact message, exact buttons), and the
   chosen button is pressed through the app with no pointer or focus. OCR is used only when the app
   describes nothing.

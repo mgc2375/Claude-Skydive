@@ -18,6 +18,8 @@ public sealed class PerceptionHub
     public ChangeTracker Changes { get; }
     /// <summary>Local sight, for "seen" conditions (text or an image on screen).</summary>
     public MultiCursor.Sight.Finder? Finder { get; set; }
+    /// <summary>The apps' accessibility layer, for control conditions.</summary>
+    public MultiCursor.Access.IAccessibility? Access { get; set; }
     /// <summary>Areas never counted as changes (agents' own cursor markers).</summary>
     public Func<RectPx, bool>? Ignore { get; set; }
     public DateTime LastFrameAt { get; private set; } = DateTime.MinValue;
@@ -113,7 +115,7 @@ public sealed class PerceptionHub
         StableCondition st => now - Max(since, Changes.LastChangeIn(Region(st.Region))) >= TimeSpan.FromMilliseconds(st.Ms)
                               && LastFrameAt >= now - TimeSpan.FromMilliseconds(Math.Max(500, st.Ms)),
         UiCondition ui => EventsAfter(sinceSeq, MaxEvents).Any(ui.Matches),
-        SeenCondition => false, // answered by the waiter's own looking loop
+        SeenCondition or ControlCondition => false, // answered by the waiter's own looking loop
         _ => false,
     };
 
@@ -140,11 +142,13 @@ public sealed class PerceptionHub
         lock (_gate) _waiters.Add(w);
         CheckWaiters();
         // Text and images are read locally: look again whenever the area changed (at most every 100 ms).
-        var seen = any.Select((c, i) => (c, i)).Where(x => x.c is SeenCondition).ToList();
+        // Controls are asked of the app every 100 ms, changed pixels or not.
+        var seen = any.Select((c, i) => (c, i)).Where(x => x.c is SeenCondition or ControlCondition).ToList();
         using var looking = CancellationTokenSource.CreateLinkedTokenSource(ct);
         if (seen.Count > 0)
         {
-            if (Finder is null) throw new GestureException(ErrorCodes.Failed, "this PC has no local sight, so text and image conditions are not available.");
+            if (Finder is null && seen.Any(x => x.c is SeenCondition)) throw new GestureException(ErrorCodes.Failed, "this PC has no local sight, so text and image conditions are not available.");
+            if (Access is null && seen.Any(x => x.c is ControlCondition)) throw new GestureException(ErrorCodes.Failed, "the accessibility layer is not running, so control conditions are not available.");
             _ = Task.Run(async () =>
             {
                 var checkedAt = new Dictionary<int, DateTime>();
@@ -152,6 +156,20 @@ public sealed class PerceptionHub
                 {
                     foreach (var (c, i) in seen)
                     {
+                        if (c is ControlCondition cc)
+                        {
+                            try
+                            {
+                                var within = cc.Region is { Length: 4 } cr ? new RectPx(cr[0], cr[1], cr[2], cr[3]) : (RectPx?)null;
+                                var found = await Access!.FindAllAsync(cc.Element, within, 50, looking.Token).ConfigureAwait(false);
+                                var holds = cc.Present ? found.Any(cc.StateHolds) : found.Count == 0;
+                                if (holds) { w.Done.TrySetResult(i); break; }
+                            }
+                            catch (OperationCanceledException) { return; }
+                            catch (MultiCursor.Access.NotAccessibleException) { /* the control flickered; ask again next time */ }
+                            catch (GestureException ex) { w.Done.TrySetException(ex); return; }
+                            continue;
+                        }
                         var sc = (SeenCondition)c;
                         var region = sc.Target.Region is { Length: 4 } r ? new RectPx(r[0], r[1], r[2], r[3]) : (Changes.Last?.Source ?? default);
                         var last = checkedAt.TryGetValue(i, out var t) ? t : DateTime.MinValue;
@@ -159,7 +177,7 @@ public sealed class PerceptionHub
                         checkedAt[i] = DateTime.UtcNow;
                         try
                         {
-                            var hits = await Finder.FindAllAsync(sc.Target, looking.Token).ConfigureAwait(false);
+                            var hits = await Finder!.FindAllAsync(sc.Target, looking.Token).ConfigureAwait(false);
                             if ((hits.Count >= sc.Target.Occurrence) == sc.Present) { w.Done.TrySetResult(i); break; }
                         }
                         catch (OperationCanceledException) { return; }

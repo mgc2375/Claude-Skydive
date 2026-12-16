@@ -163,7 +163,9 @@ public sealed class SequenceGesture : Gesture
 {
     public List<Gesture> Steps { get; set; } = new();
     public bool Atomic { get; set; } = true;
-    public override string Describe => $"{(Atomic ? "atomic " : "")}sequence of {Steps.Count} step(s)";
+    /// <summary>All steps at the same time: only for ui steps (they need no pointer, so they cannot collide).</summary>
+    public bool Parallel { get; set; }
+    public override string Describe => Parallel ? $"{Steps.Count} control action(s) at once" : $"{(Atomic ? "atomic " : "")}sequence of {Steps.Count} step(s)";
 }
 
 /// <summary>
