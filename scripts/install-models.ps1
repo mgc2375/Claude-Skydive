@@ -7,7 +7,7 @@
 #>
 param([Parameter(Mandatory = $true)][string]$Zip)
 $ErrorActionPreference = "Stop"
-$target = Join-Path $env:LOCALAPPDATA "MultiCursor\models\onnx"
+$target = Join-Path $env:LOCALAPPDATA "ClaudeSkydive\models\onnx"
 New-Item -ItemType Directory -Force $target | Out-Null
 $tmp = Join-Path $env:TEMP ("laya-onnx-" + [guid]::NewGuid())
 Expand-Archive -Path $Zip -DestinationPath $tmp
@@ -20,4 +20,4 @@ foreach ($p in $manifest.files.PSObject.Properties) {
 }
 Copy-Item (Join-Path $tmp "manifest.json") $target -Force
 Remove-Item $tmp -Recurse -Force
-Write-Host "Installed to $target. Restart multicursord.exe; its state.md names the decision model in use."
+Write-Host "Installed to $target. Restart skydived.exe; its state.md names the decision model in use."

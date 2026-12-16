@@ -1,4 +1,4 @@
-"""Regenerates tests/MultiCursor.Decide.Tests/laya-golden.json from the Python reference."""
+"""Regenerates tests/ClaudeSkydive.Decide.Tests/laya-golden.json from the Python reference."""
 import json, sys
 import laya
 

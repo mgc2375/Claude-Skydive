@@ -14,7 +14,7 @@ and ONNX Runtime runs the model. This folder is the one step that needs Python, 
     startup probes
 
   Laya does not quantize safely this way.
-* `golden.py cases.json > ../../tests/MultiCursor.Decide.Tests/laya-golden.json`: regenerates the
+* `golden.py cases.json > ../../tests/ClaudeSkydive.Decide.Tests/laya-golden.json`: regenerates the
   reference answers the C# parity tests compare against.
 
 Measured on a 4-core cloud VM (Linux):

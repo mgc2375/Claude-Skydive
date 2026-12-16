@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Everything that does not touch Windows: wire format, coordinates, key names and the
+       arbiter that schedules many cursors onto one input stream. Unit-tested on any OS. -->
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <RootNamespace>ClaudeSkydive</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="ClaudeSkydive.Tests" />
+  </ItemGroup>
+</Project>

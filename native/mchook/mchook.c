@@ -2,7 +2,7 @@
  * mchook.dll - per-hand input contexts inside an application.
  *
  * Windows merges every mouse into one cursor (win32k: gpsi->ptCursor, gafAsyncKeyState) and keeps
- * one capture, one key state and one double-click memory per UI thread queue. The multi-cursor
+ * one capture, one key state and one double-click memory per UI thread queue. The claude-skydive
  * daemon bypasses all of that by posting each hand's mouse and keyboard messages straight to the
  * target window. This DLL, loaded into the target process through a WH_GETMESSAGE hook, makes those
  * posted messages behave like real input for the hand that sent them:
@@ -352,7 +352,7 @@ static void Init(void)
     Real_GetProcAddress = (GetProcAddress_t)GetProcAddress(k32, "GetProcAddress");
     g_gpaReal[0] = (void *)Real_GetProcAddress;
     g_gpaReal[1] = kbase ? (void *)GetProcAddress(kbase, "GetProcAddress") : NULL;
-    g_ctxMsg = RegisterWindowMessageW(L"MultiCursor.Context.v1");
+    g_ctxMsg = RegisterWindowMessageW(L"ClaudeSkydive.Context.v1");
     EnterCriticalSection(&g_lock);
     PatchAllModules();
     LeaveCriticalSection(&g_lock);

@@ -1,0 +1,66 @@
+;
+; claude-skydive virtual pointer driver.
+; Creates one root device that exposes N virtual HID mice through the Virtual HID Framework.
+;
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = System
+ClassGuid   = {4d36e97d-e325-11ce-bfc1-08002be10318}
+Provider    = %ProviderName%
+CatalogFile = ClaudeSkydiveVhf.cat
+DriverVer   = ; stamped at build time
+PnpLockdown = 1
+
+[DestinationDirs]
+DefaultDestDir = 13
+
+[SourceDisksNames]
+1 = %DiskName%,,,""
+
+[SourceDisksFiles]
+ClaudeSkydiveVhf.sys = 1,,
+
+[Manufacturer]
+%ManufacturerName% = Standard,NT$ARCH$.10.0...16299
+
+[Standard.NT$ARCH$.10.0...16299]
+%DeviceDesc% = ClaudeSkydive_Device, Root\ClaudeSkydiveVhf
+
+[ClaudeSkydive_Device.NT]
+CopyFiles = ClaudeSkydive_CopyFiles
+
+[ClaudeSkydive_CopyFiles]
+ClaudeSkydiveVhf.sys
+
+[ClaudeSkydive_Device.NT.HW]
+AddReg = ClaudeSkydive_Device.NT.HW.AddReg
+
+[ClaudeSkydive_Device.NT.HW.AddReg]
+; VHF must sit below a HID source driver.
+HKR,,"LowerFilters",0x00010000,"vhf"
+; Number of virtual mice (1-16). Change with: claude-skydive-install set-count N
+HKR,,"CursorCount",0x00010003,4
+
+[ClaudeSkydive_Device.NT.Services]
+AddService = ClaudeSkydiveVhf,%SPSVCINST_ASSOCSERVICE%,ClaudeSkydive_Service_Inst
+
+[ClaudeSkydive_Service_Inst]
+DisplayName   = %ServiceDesc%
+ServiceType   = 1               ; SERVICE_KERNEL_DRIVER
+StartType     = 3               ; SERVICE_DEMAND_START
+ErrorControl  = 1               ; SERVICE_ERROR_NORMAL
+ServiceBinary = %13%\ClaudeSkydiveVhf.sys
+
+[ClaudeSkydive_Device.NT.Wdf]
+KmdfService = ClaudeSkydiveVhf, ClaudeSkydive_wdfsect
+
+[ClaudeSkydive_wdfsect]
+KmdfLibraryVersion = $KMDFVERSION$
+
+[Strings]
+SPSVCINST_ASSOCSERVICE = 0x00000002
+ProviderName     = "claude-skydive"
+ManufacturerName = "claude-skydive"
+DiskName         = "claude-skydive installation disk"
+DeviceDesc       = "claude-skydive virtual pointers"
+ServiceDesc      = "claude-skydive virtual pointer driver"

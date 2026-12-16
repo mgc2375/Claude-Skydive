@@ -2,7 +2,7 @@
 
 Offline only (like the ONNX export); nothing here runs in the daemon.
 
-    python learning_to_rows.py %LOCALAPPDATA%\\MultiCursor\\live\\learning\\decisions.jsonl rows.jsonl
+    python learning_to_rows.py %LOCALAPPDATA%\\ClaudeSkydive\\live\\learning\\decisions.jsonl rows.jsonl
 
 A decision becomes a row when its job ended "done" with the option the model chose (the choice
 worked) or "skipped" with "none" (doing nothing was right). Rows are written as

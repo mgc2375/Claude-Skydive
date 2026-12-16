@@ -1,31 +1,31 @@
-# multi-cursor
+# Claude-Skydive
 
 Rules for working in this repo.
 
-* `src/MultiCursor.Core` must stay platform-neutral, and everything in it is unit-tested on Linux. It holds the wire format, coordinates, keys, the arbiter and the server. Windows-only code goes in `src/MultiCursor.Daemon` or `src/MultiCursor.Installer`.
-* `driver/Public.h` and `src/MultiCursor.Daemon/Backends/DriverBackend.cs` (`DriverContract`) describe the same IOCTLs and structs. Change both together.
+* `src/ClaudeSkydive.Core` must stay platform-neutral, and everything in it is unit-tested on Linux. It holds the wire format, coordinates, keys, the arbiter and the server. Windows-only code goes in `src/ClaudeSkydive.Daemon` or `src/ClaudeSkydive.Installer`.
+* `driver/Public.h` and `src/ClaudeSkydive.Daemon/Backends/DriverBackend.cs` (`DriverContract`) describe the same IOCTLs and structs. Change both together.
 * Safety rules that must survive every change:
   * A button pressed by a gesture is always released: use try/finally, and release on disconnect, timeout and emergency stop.
   * The pointer's arrival is verified before any button goes down.
   * Real (human) input pauses agents.
 * Agents' coordinates are screenshot pixels. Only `ScreenMapping` turns them into screen pixels.
-* Build: `dotnet build MultiCursor.sln -c Release`. Test: `dotnet test tests/MultiCursor.Tests`. The driver only builds on Windows with the WDK (see CI).
+* Build: `dotnet build ClaudeSkydive.sln -c Release`. Test: `dotnet test tests/ClaudeSkydive.Tests`. The driver only builds on Windows with the WDK (see CI).
 * Never claim something works on Windows unless it was run there; CI only compiles the Windows parts.
-* The live pipeline is in `src/MultiCursor.Core/Perception` and `src/MultiCursor.Core/Board`:
+* The live pipeline is in `src/ClaudeSkydive.Core/Perception` and `src/ClaudeSkydive.Core/Board`:
   * eyes: `PerceptionHub`, `ChangeTracker`, `ClipPlanner`
   * the job board: `BoardScheduler`
   * the folder: `LiveFolder`
   * the API: `LiveApi`
 
-  All of it is testable here. `src/MultiCursor.Decide` is the Laya decider (.NET 10).
-  `src/MultiCursor.Uia` holds the UI Automation events.
+  All of it is testable here. `src/ClaudeSkydive.Decide` is the Laya decider (.NET 10).
+  `src/ClaudeSkydive.Uia` holds the UI Automation events.
 * The decision model must stay Python-free at run time. Python exists only in `tools/laya-export` (CI). If the Laya version, the
-  checkpoint or the prompt the board sends changes, regenerate `tests/MultiCursor.Decide.Tests/laya-golden.json` and run the
+  checkpoint or the prompt the board sends changes, regenerate `tests/ClaudeSkydive.Decide.Tests/laya-golden.json` and run the
   parity tests with `LAYA_CHECKPOINT` (and `LAYA_ONNX_DIR`) set.
 * A decision below the policy thresholds never acts: it goes back to a brain (`NeedsBrain`). Destructive options need the higher threshold.
 * Direct input:
-  * `native/mchook/mchook.c` and `src/MultiCursor.Core/Direct/DirectInput.cs` share one protocol:
-    * the registered `MultiCursor.Context.v1` message
+  * `native/mchook/mchook.c` and `src/ClaudeSkydive.Core/Direct/DirectInput.cs` share one protocol:
+    * the registered `ClaudeSkydive.Context.v1` message
     * its wParam bits: hand 0-5, buttons 8-15, modifiers 16-23, concurrent 24, forget 25
     * lParam = x | y << 32
 
@@ -33,12 +33,12 @@ Rules for working in this repo.
   * The hook must never change real input: with no hand active, every replaced function calls the real one.
   * It must restore every import it patched when it unloads.
 * Accessibility layer (a dependency under the mice, not a replacement for them):
-  * `src/MultiCursor.Core/Access` (platform-neutral: `IAccessibility`, `AccessInput`, `UiGesture`) and
-    `src/MultiCursor.Uia/WindowsAccessibility.cs` (UI Automation). `FakeAccess` in the tests follows the same rules.
+  * `src/ClaudeSkydive.Core/Access` (platform-neutral: `IAccessibility`, `AccessInput`, `UiGesture`) and
+    `src/ClaudeSkydive.Uia/WindowsAccessibility.cs` (UI Automation). `FakeAccess` in the tests follows the same rules.
   * Ui actions never touch the pointer or keyboard, but they must still wait while the arbiter is paused.
   * A control that cannot do what was asked throws `NotAccessibleException` and does nothing; only the `auto` route
     may then fall back, to the real pointer.
   * Password values are never read ("(hidden)").
-* Teams (`src/MultiCursor.Core/Board/Team.cs`): a brain's job must never touch an area another brain has claimed
+* Teams (`src/ClaudeSkydive.Core/Board/Team.cs`): a brain's job must never touch an area another brain has claimed
   (`TeamBoard.Admit`, checked in `BoardScheduler.Post`). Helper agents share one MCP connection, so anything per brain
   (looks, coordinates) is keyed by brain name (`CursorSession.ForBrain`, `LiveServices.Looks`), never by connection.

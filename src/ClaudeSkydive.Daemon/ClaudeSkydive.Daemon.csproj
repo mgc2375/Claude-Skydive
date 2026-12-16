@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The per-user daemon: owns the real input stream, draws a marker per cursor, and serves
+       clients on 127.0.0.1. Windows only (builds, but cannot run, elsewhere). -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <!-- 10.0.19041: Windows 10 2004+, for the built-in OCR engine (Windows.Media.Ocr). -->
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <RootNamespace>ClaudeSkydive.Daemon</RootNamespace>
+    <AssemblyName>skydived</AssemblyName>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\ClaudeSkydive.Core\ClaudeSkydive.Core.csproj" />
+    <ProjectReference Include="..\ClaudeSkydive.Decide\ClaudeSkydive.Decide.csproj" />
+    <ProjectReference Include="..\ClaudeSkydive.Uia\ClaudeSkydive.Uia.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- ONNX Runtime's native build with DirectML: runs the decision model on any GPU, or on the CPU. -->
+    <PackageReference Include="Microsoft.ML.OnnxRuntime.DirectML" Version="1.24.4" />
+  </ItemGroup>
+</Project>

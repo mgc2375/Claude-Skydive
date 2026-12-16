@@ -1,5 +1,5 @@
 <#
-  Installs the multi-cursor test-signed driver. Run from the unpacked package folder, in an
+  Installs the claude-skydive test-signed driver. Run from the unpacked package folder, in an
   elevated PowerShell:   .\install-driver.ps1
   First time only:       .\install-driver.ps1 -EnableTestSigning   (then reboot and run again)
 #>
@@ -21,15 +21,15 @@ if (-not $testsigning) {
 }
 
 $root = $PSScriptRoot
-$cer = Join-Path $root "driver\MultiCursorVhf.cer"
-$inf = Join-Path $root "driver\MultiCursorVhf.inf"
-if (-not (Test-Path $inf)) { throw "No driver\MultiCursorVhf.inf next to this script." }
+$cer = Join-Path $root "driver\ClaudeSkydiveVhf.cer"
+$inf = Join-Path $root "driver\ClaudeSkydiveVhf.inf"
+if (-not (Test-Path $inf)) { throw "No driver\ClaudeSkydiveVhf.inf next to this script." }
 
 # Trust the test certificate the driver was signed with, on this machine only.
 Import-Certificate -FilePath $cer -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
 Import-Certificate -FilePath $cer -CertStoreLocation Cert:\LocalMachine\TrustedPublisher | Out-Null
 
-& (Join-Path $root "multicursor-install.exe") install $inf
+& (Join-Path $root "claude-skydive-install.exe") install $inf
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
-& (Join-Path $root "multicursor-install.exe") status
-Write-Host "Done. Start multicursord.exe; its tray menu should say 'Backend: driver'."
+& (Join-Path $root "claude-skydive-install.exe") status
+Write-Host "Done. Start skydived.exe; its tray menu should say 'Backend: driver'."

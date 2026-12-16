@@ -13,13 +13,13 @@ jobs:
             8.0.x
             10.0.x
       # The Windows projects build (not run) here with EnableWindowsTargeting.
-      - run: dotnet build MultiCursor.sln -c Release
-      - run: dotnet test tests/MultiCursor.Tests -c Release --no-build
+      - run: dotnet build ClaudeSkydive.sln -c Release
+      - run: dotnet test tests/ClaudeSkydive.Tests -c Release --no-build
       # The in-app context hook is native Windows code: check it compiles cleanly (MinGW, warnings as errors).
       - run: sudo apt-get install -y -q gcc-mingw-w64-x86-64 > /dev/null
       - run: x86_64-w64-mingw32-gcc -O2 -Wall -Wextra -Werror -Wno-cast-function-type -shared -o /tmp/mchook.dll native/mchook/mchook.c -luser32 -lpsapi
       # Parity with the Python Laya reference runs where the model is on disk (LAYA_CHECKPOINT); skipped here.
-      - run: dotnet test tests/MultiCursor.Decide.Tests -c Release --no-build
+      - run: dotnet test tests/ClaudeSkydive.Decide.Tests -c Release --no-build
 
   windows-package:
     runs-on: windows-2022
@@ -35,7 +35,7 @@ jobs:
         shell: pwsh
         run: Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\Include" -ErrorAction SilentlyContinue | Select-Object Name
       - name: Build the driver (test-signed)
-        run: msbuild driver\MultiCursorVhf.vcxproj /p:Configuration=Release /p:Platform=x64 /m /nologo
+        run: msbuild driver\ClaudeSkydiveVhf.vcxproj /p:Configuration=Release /p:Platform=x64 /m /nologo
       - name: Build the context hook (mchook.dll)
         shell: cmd
         run: |
@@ -45,20 +45,20 @@ jobs:
       - name: Publish the tools
         shell: pwsh
         run: |
-          $out = "dist\multi-cursor"
-          foreach ($p in "MultiCursor.Daemon", "MultiCursor.Mcp", "MultiCursor.Installer") {
+          $out = "dist\claude-skydive"
+          foreach ($p in "ClaudeSkydive.Daemon", "ClaudeSkydive.Mcp", "ClaudeSkydive.Installer") {
             dotnet publish "src\$p" -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o $out
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }
           New-Item -ItemType Directory -Force "$out\driver" | Out-Null
           Get-ChildItem -Recurse driver\build\x64\Release | Select-Object FullName
-          Copy-Item driver\build\x64\Release\MultiCursorVhf\* "$out\driver\"
-          Copy-Item driver\build\x64\Release\MultiCursorVhf.cer "$out\driver\"
+          Copy-Item driver\build\x64\Release\ClaudeSkydiveVhf\* "$out\driver\"
+          Copy-Item driver\build\x64\Release\ClaudeSkydiveVhf.cer "$out\driver\"
           Copy-Item native\mchook\mchook.dll $out
           Copy-Item scripts\*.ps1 $out
           Copy-Item README.md $out
           Remove-Item "$out\*.pdb" -ErrorAction SilentlyContinue
       - uses: actions/upload-artifact@v4
         with:
-          name: multi-cursor-win-x64
-          path: dist/multi-cursor
+          name: claude-skydive-win-x64
+          path: dist/claude-skydive
