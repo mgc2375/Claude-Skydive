@@ -26,6 +26,8 @@ public sealed class JobSpec
     /// </summary>
     public WatchCondition? When { get; set; }
     public int WhenTimeoutMs { get; set; } = 30_000;
+    /// <summary>How the hand's input reaches the app for this job: real, auto, direct or concurrent (null = the hand's default).</summary>
+    public InputRoute? Input { get; set; }
     /// <summary>The brain that posted it (set by the server); each brain's looks report its own jobs.</summary>
     public string? Brain { get; set; }
     /// <summary>What should be true after the action; the job fails if it is not, within the timeout.</summary>

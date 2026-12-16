@@ -22,6 +22,14 @@ public sealed record ArbiterOptions
     public TimeSpan HumanGrace { get; init; } = TimeSpan.FromSeconds(2);
 }
 
+/// <summary>
+/// How a cursor's input reaches apps. Real: Windows' one shared cursor, gestures take turns. Direct:
+/// posted straight to the target window with a per-hand context (mchook.dll), no turns, no shared
+/// cursor. Concurrent: direct, and the app runs the handler on a worker thread at the same time as
+/// anything else. Auto: direct where the target allows it, otherwise real.
+/// </summary>
+public enum InputRoute { Real, Auto, Direct, Concurrent }
+
 public sealed record CursorInfo(int Id, string Name, string Color, PointPx Position, Buttons Held, int Queued, bool Acting);
 
 public sealed record GestureResult(int Cursor, string Gesture, PointPx Position, Buttons Held, long WaitedMs, long RanMs);
@@ -45,6 +53,15 @@ public sealed class Arbiter : IDisposable
         { "#E5484D", "#3E63DD", "#30A46C", "#F76B15", "#8E4EC6", "#12A594", "#D6409F", "#FFC53D" };
 
     private readonly IInputBackend _backend;
+    private readonly Dictionary<int, InputRoute> _routes = new();
+
+    /// <summary>Direct input (posted messages + in-app contexts); null where it is not available.</summary>
+    public Direct.DirectInput? Direct { get; set; }
+    public InputRoute DefaultRoute { get; set; } = InputRoute.Real;
+
+    public void SetRoute(int cursor, InputRoute route) { lock (_lock) _routes[cursor] = route; }
+
+    public InputRoute RouteOf(int cursor) { lock (_lock) return _routes.TryGetValue(cursor, out var r) ? r : DefaultRoute; }
     private readonly ArbiterOptions _o;
     private readonly object _lock = new();
     private readonly Dictionary<int, CursorState> _cursors = new();
@@ -179,11 +196,18 @@ public sealed class Arbiter : IDisposable
 
     // ------------------------------------------------------------------ gestures
 
-    public Task<GestureResult> RunAsync(int cursor, Gesture gesture, CancellationToken ct = default)
+    public Task<GestureResult> RunAsync(int cursor, Gesture gesture, CancellationToken ct = default) =>
+        RunAsync(cursor, gesture, null, ct);
+
+    /// <summary>Run a gesture, by the given route (or the cursor's own).</summary>
+    public Task<GestureResult> RunAsync(int cursor, Gesture gesture, InputRoute? route, CancellationToken ct = default)
     {
         Validate(gesture);
         if (gesture is WaitGesture)
             throw new GestureException(ErrorCodes.BadRequest, "wait is only a sequence step.");
+        var r = route ?? RouteOf(cursor);
+        if (r != InputRoute.Real && Direct is not null && gesture.UsesInput && MultiCursor.Direct.DirectInput.Handles(gesture))
+            return RunDirectAsync(cursor, gesture, r, ct);
         if (gesture is SequenceGesture { Atomic: false } loose) return RunStepsAsync(cursor, loose, ct);
         return Enqueue(cursor, gesture, ct);
     }
@@ -211,6 +235,64 @@ public sealed class Arbiter : IDisposable
         var c = Get(cursor) ?? throw new GestureException(ErrorCodes.NoCursor, "The cursor was released.");
         return new GestureResult(cursor, seq.Describe, c.Position, c.Held, waited, sw.ElapsedMilliseconds);
     }
+
+    /// <summary>
+    /// Direct input: no queue, no turns. Hands run at the same time; only pauses (a person at the
+    /// mouse, the hotkeys) hold them. Auto falls back to the shared cursor when the target cannot
+    /// take direct input.
+    /// </summary>
+    private async Task<GestureResult> RunDirectAsync(int cursor, Gesture gesture, InputRoute route, CancellationToken ct)
+    {
+        CursorState c;
+        lock (_lock)
+        {
+            if (!_cursors.TryGetValue(cursor, out c!))
+                throw new GestureException(ErrorCodes.NoCursor, $"No cursor {cursor}; acquire one first.");
+        }
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var deadline = DateTime.UtcNow + _o.QueueTimeout;
+        while (true)
+        {
+            string? why;
+            lock (_lock) why = _pauseReason is { } pr ? $"Paused: {pr}." : DateTime.UtcNow < _humanUntil ? "A person is using the mouse or keyboard." : null;
+            if (why is null) break;
+            if (DateTime.UtcNow > deadline) throw new GestureException(ErrorCodes.Paused, $"{why} Waited {(int)_o.QueueTimeout.TotalSeconds} s; nothing was done.");
+            await Task.Delay(20, ct).ConfigureAwait(false);
+        }
+        var waited = sw.ElapsedMilliseconds;
+        try
+        {
+            lock (_lock) { c.Queued++; _acting = c.Id; }
+            RaiseChanged();
+            await Direct!.RunAsync(cursor, gesture, route == InputRoute.Concurrent, ct).ConfigureAwait(false);
+        }
+        catch (MultiCursor.Direct.NotDirectException ex)
+        {
+            if (route != InputRoute.Auto)
+                throw new GestureException(ErrorCodes.Failed, $"Direct input could not do this: {ex.Message}");
+            lock (_lock) c.Queued--;
+            return await Enqueue(cursor, gesture, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            lock (_lock) { if (c.Queued > 0) c.Queued--; if (_acting == c.Id) _acting = null; }
+        }
+        lock (_lock) c.Position = EndPoint(gesture) ?? c.Position;
+        RaiseChanged();
+        return new GestureResult(cursor, gesture.Describe + " (direct)", c.Position, c.Held, waited, sw.ElapsedMilliseconds - waited);
+    }
+
+    private static PointPx? EndPoint(Gesture g) => g switch
+    {
+        ClickGesture c => new PointPx(c.X, c.Y),
+        PressGesture p => new PointPx(p.X, p.Y),
+        ReleaseGesture { X: { } x, Y: { } y } => new PointPx(x, y),
+        DragGesture d => new PointPx(d.Path[^1][0], d.Path[^1][1]),
+        ScrollGesture s => new PointPx(s.X, s.Y),
+        HoverGesture h => new PointPx(h.X, h.Y),
+        SequenceGesture q => q.Steps.Select(EndPoint).LastOrDefault(p => p is not null),
+        _ => null,
+    };
 
     private static string StepFailure(int index, Gesture step, string message) =>
         $"Step {index + 1} ({step.Describe}) failed: {message}" + (index > 0 ? $" Steps 1-{index} were done." : " Nothing was done.");

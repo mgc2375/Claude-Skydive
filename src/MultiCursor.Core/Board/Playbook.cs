@@ -95,6 +95,9 @@ public sealed class PlaybookRunner
     private readonly DecisionPolicy _policy;
     private readonly Func<string?> _context;
 
+    /// <summary>The input route for the playbook's gestures (null = the hand's default).</summary>
+    public InputRoute? Route { get; init; }
+
     public PlaybookRunner(Arbiter arbiter, PerceptionHub eyes, IDecider decider, DecisionPolicy policy, Func<string?> context)
     {
         _arbiter = arbiter; _eyes = eyes; _decider = decider; _policy = policy; _context = context;
@@ -133,7 +136,7 @@ public sealed class PlaybookRunner
                 {
                     since = DateTime.UtcNow;
                     sinceSeq = _eyes.LatestSeq;
-                    await _arbiter.RunAsync(hand, gesture, budget.Token).ConfigureAwait(false);
+                    await _arbiter.RunAsync(hand, gesture, Route, budget.Token).ConfigureAwait(false);
                     trace.Add($"{name}: {gesture.Describe}");
                     at++;
                 }

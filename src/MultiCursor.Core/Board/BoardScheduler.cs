@@ -282,7 +282,7 @@ public sealed class BoardScheduler : IDisposable
         {
             if (option.Run is { } playbook)
             {
-                var result = await new PlaybookRunner(_arbiter, _eyes, _decider, _policy, _context)
+                var result = await new PlaybookRunner(_arbiter, _eyes, _decider, _policy, _context) { Route = e.Spec.Input }
                     .RunAsync(hand, playbook, e.Spec.Judgment, _cts.Token).ConfigureAwait(false);
                 lock (_gate) e.Status.Trace = result.Trace.ToList();
                 _eyes.Add(PerceptionEvent.Action, $"hand {hand} ran playbook '{option.Name}' for job {e.Status.Id}: {result.State.ToString().ToLowerInvariant()}", cursor: hand);
@@ -294,7 +294,7 @@ public sealed class BoardScheduler : IDisposable
             }
             else
             {
-                await _arbiter.RunAsync(hand, option.Do!, _cts.Token).ConfigureAwait(false);
+                await _arbiter.RunAsync(hand, option.Do!, e.Spec.Input, _cts.Token).ConfigureAwait(false);
                 _eyes.Add(PerceptionEvent.Action, $"hand {hand} did '{option.Name}' for job {e.Status.Id}", cursor: hand);
             }
             if (e.Spec.Expect is { } expect)

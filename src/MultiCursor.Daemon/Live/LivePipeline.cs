@@ -6,7 +6,7 @@ using MultiCursor.Uia;
 
 namespace MultiCursor.Daemon.Live;
 
-internal sealed record LiveOptions(int Hands, int Fps, string Folder, string? LayaDirectory, bool UseLaya);
+internal sealed record LiveOptions(int Hands, int Fps, string Folder, string? LayaDirectory, bool UseLaya, InputRoute HandInput = InputRoute.Auto);
 
 /// <summary>Swaps in the decision model once it has loaded, so the daemon starts at once.</summary>
 internal sealed class SwappableDecider : IDecider
@@ -25,6 +25,7 @@ internal sealed class LivePipeline : IDisposable
     private readonly UiEventSource? _ui;
     private readonly SwappableDecider _decider = new();
     private readonly int _fps;
+    private readonly Direct.WindowsDirect? _direct;
     private LayaDecider? _laya;
 
     public PerceptionHub Hub { get; } = new(new ChangeTracker(cell: 8));
@@ -47,6 +48,14 @@ internal sealed class LivePipeline : IDisposable
 
         var hands = new List<int>();
         for (var i = 1; i <= o.Hands; i++) hands.Add(arbiter.Acquire($"hand {i}", "#888888").Id);
+        // Hands click straight into windows (each with its own pointer inside the app) when they can.
+        _direct = Direct.WindowsDirect.TryCreate(out var directWhy);
+        if (_direct is not null)
+        {
+            arbiter.Direct = new MultiCursor.Direct.DirectInput(_direct);
+            foreach (var h in hands) arbiter.SetRoute(h, o.HandInput);
+        }
+        Log.Info(_direct is null ? $"Direct input unavailable: {directWhy} Hands use the shared cursor." : $"Direct input: {o.HandInput} for hands.");
         Board = new BoardScheduler(arbiter, Hub, hands, _decider, context: Context);
         Folder = new LiveFolder(o.Folder, Hub, Board, Summary);
         Services = new LiveServices
@@ -121,6 +130,7 @@ internal sealed class LivePipeline : IDisposable
         sb.AppendLine($"- decision model: {Board.DeciderName}");
         sb.AppendLine($"- hands: {string.Join(", ", Board.Hands)}; paused: {_arbiter.PauseReason ?? "no"}");
         sb.AppendLine($"- eyes: {_fps} frames/s, last grab took {_eyes.LastGrabMs:0} ms");
+        sb.AppendLine($"- hands' input: {(_direct is null ? "shared cursor only (mchook.dll missing)" : string.Join(", ", Board.Hands.Select(h => $"{h}={_arbiter.RouteOf(h).ToString().ToLowerInvariant()}")))}");
         sb.AppendLine();
         sb.AppendLine("## Open jobs");
         foreach (var j in jobs.Where(j => !j.Final)) sb.AppendLine($"- {j.Id} [{j.State}] {Short(j.Judgment)}");
@@ -145,6 +155,7 @@ internal sealed class LivePipeline : IDisposable
     {
         _eyes.Dispose();
         _ui?.Dispose();
+        _direct?.Dispose();
         Folder.Dispose();
         Board.Dispose();
         _laya?.Dispose();

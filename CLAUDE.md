@@ -23,3 +23,12 @@ Rules for working in this repo.
   checkpoint or the prompt the board sends changes, regenerate `tests/MultiCursor.Decide.Tests/laya-golden.json` and run the
   parity tests with `LAYA_CHECKPOINT` (and `LAYA_ONNX_DIR`) set.
 * A decision below the policy thresholds never acts: it goes back to a brain (`NeedsBrain`). Destructive options need the higher threshold.
+* Direct input:
+  * `native/mchook/mchook.c` and `src/MultiCursor.Core/Direct/DirectInput.cs` share one protocol:
+    * the registered `MultiCursor.Context.v1` message
+    * its wParam bits: hand 0-5, buttons 8-15, modifiers 16-23, concurrent 24, forget 25
+    * lParam = x | y << 32
+
+    Change both together, and keep `FakeApp` in the tests following the DLL's rules.
+  * The hook must never change real input: with no hand active, every replaced function calls the real one.
+  * It must restore every import it patched when it unloads.

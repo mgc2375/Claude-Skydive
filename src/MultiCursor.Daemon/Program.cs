@@ -6,6 +6,7 @@ namespace MultiCursor.Daemon;
 /// <summary>
 /// multicursord [--backend auto|driver|sendinput] [--cursors N] [--hide-markers-in-screenshots]
 ///              [--hands N] [--fps N] [--live-dir DIR] [--laya DIR] [--no-laya] [--no-live]
+///              [--input auto|direct|concurrent|real]   how hands' clicks reach apps (default auto)
 /// One per user session. Start it once; every agent's MCP server connects to it.
 /// </summary>
 internal static class Program
@@ -65,7 +66,11 @@ internal static class Program
             var hands = int.TryParse(Arg("--hands", defaultHands.ToString()), out var h) ? Math.Clamp(h, 1, Math.Max(1, backend.MaxCursors - 1)) : defaultHands;
             var fps = int.TryParse(Arg("--fps", "15"), out var f) ? f : 15;
             var folder = Arg("--live-dir", Path.Combine(DaemonInfo.Directory, "live"));
-            pipeline = new Live.LivePipeline(arbiter, new Live.LiveOptions(hands, fps, folder, Arg("--laya", "") is { Length: > 0 } l ? l : null, !args.Contains("--no-laya")));
+            var input = Arg("--input", "auto").ToLowerInvariant() switch
+            {
+                "real" => InputRoute.Real, "direct" => InputRoute.Direct, "concurrent" => InputRoute.Concurrent, _ => InputRoute.Auto,
+            };
+            pipeline = new Live.LivePipeline(arbiter, new Live.LiveOptions(hands, fps, folder, Arg("--laya", "") is { Length: > 0 } l ? l : null, !args.Contains("--no-laya"), input));
             server.Live = pipeline.Services;
         }
         server.Start();

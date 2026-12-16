@@ -10,3 +10,7 @@ x64/
 ARM64/
 *.aps
 driver/build/
+native/**/*.dll
+native/**/*.obj
+native/**/*.lib
+native/**/*.exp

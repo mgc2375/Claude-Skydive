@@ -15,6 +15,9 @@ jobs:
       # The Windows projects build (not run) here with EnableWindowsTargeting.
       - run: dotnet build MultiCursor.sln -c Release
       - run: dotnet test tests/MultiCursor.Tests -c Release --no-build
+      # The in-app context hook is native Windows code: check it compiles cleanly (MinGW, warnings as errors).
+      - run: sudo apt-get install -y -q gcc-mingw-w64-x86-64 > /dev/null
+      - run: x86_64-w64-mingw32-gcc -O2 -Wall -Wextra -Werror -Wno-cast-function-type -shared -o /tmp/mchook.dll native/mchook/mchook.c -luser32 -lpsapi
       # Parity with the Python Laya reference runs where the model is on disk (LAYA_CHECKPOINT); skipped here.
       - run: dotnet test tests/MultiCursor.Decide.Tests -c Release --no-build
 
@@ -33,6 +36,12 @@ jobs:
         run: Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\Include" -ErrorAction SilentlyContinue | Select-Object Name
       - name: Build the driver (test-signed)
         run: msbuild driver\MultiCursorVhf.vcxproj /p:Configuration=Release /p:Platform=x64 /m /nologo
+      - name: Build the context hook (mchook.dll)
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do set VS=%%i
+          call "%VS%\VC\Auxiliary\Build\vcvars64.bat"
+          cl /nologo /LD /O2 /W4 native\mchook\mchook.c user32.lib psapi.lib /Fe:native\mchook\mchook.dll
       - name: Publish the tools
         shell: pwsh
         run: |
@@ -45,6 +54,7 @@ jobs:
           Get-ChildItem -Recurse driver\build\x64\Release | Select-Object FullName
           Copy-Item driver\build\x64\Release\MultiCursorVhf\* "$out\driver\"
           Copy-Item driver\build\x64\Release\MultiCursorVhf.cer "$out\driver\"
+          Copy-Item native\mchook\mchook.dll $out
           Copy-Item scripts\*.ps1 $out
           Copy-Item README.md $out
           Remove-Item "$out\*.pdb" -ErrorAction SilentlyContinue

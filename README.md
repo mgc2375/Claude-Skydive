@@ -127,6 +127,36 @@ The driver is test-signed, so Windows only loads it with test signing on, and th
 Boot off. Shipping it signed for normal machines needs an EV certificate and Microsoft attestation
 signing. `uninstall-driver.ps1` removes it.
 
+## Parallel clicks: hands that skip Windows' single cursor
+
+Windows merges every mouse into one cursor before any app sees a click. In win32k, every mouse
+updates the same `gpsi->ptCursor` and `gafAsyncKeyState`. Every app thread's queue also keeps
+exactly one capture, one double-click memory and one button state. So, through the normal path,
+hands can only take turns. Direct input goes around all of it:
+
+1. **Straight to the window.** Each hand posts its own mouse and keyboard messages to the exact
+   control under its point. Nothing goes through the shared cursor, routing or move-merging.
+2. **A context inside the app.** `mchook.dll` is loaded into the app with a `WH_GETMESSAGE` hook.
+   Each hand's message is preceded by a context message: which hand, where it is, what it holds.
+   While that message is handled, the hook answers the app's own questions from that hand:
+   * `GetCursorPos`, `GetMessagePos`
+   * `GetKeyState` and `GetAsyncKeyState`, for buttons and Shift/Ctrl/Alt
+   * `Get/Set/ReleaseCapture`, with one virtual capture per hand
+
+   Hands drag different controls, or type into different fields, in the same window at the same
+   time. Neither disturbs the other or your real mouse.
+3. **Concurrent mode (opt-in, per job).** The hook hands the message to a worker thread that calls
+   the window procedure directly, so handlers run at the same time. This only suits apps whose code
+   tolerates it; others may crash.
+
+`--input auto` (default for hands) uses direct input where the target allows it. It falls back to
+the shared cursor on title bars and frames, in 32-bit apps, and in apps running as administrator
+when the daemon is not. Jobs can set `input: direct | concurrent | real`.
+
+Tested off Windows against a simulated app that follows the same rules: two hands drag two
+sliders in one window at once, and two hands type into two fields at once. The DLL itself only
+runs on Windows; it is compiled in CI.
+
 ## Speed: few brain turns
 
 Claude takes a few seconds per turn, and nothing here can change that. So the design is about needing
@@ -186,6 +216,7 @@ Optional `MULTI_CURSOR_COLOR` (e.g. `#3E63DD`). Start `multicursord.exe` before 
 ```
 multicursord.exe [--backend auto|driver|sendinput] [--cursors N] [--hide-markers-in-screenshots]
                  [--hands N] [--fps N] [--live-dir DIR] [--laya DIR] [--no-laya] [--no-live]
+                 [--input auto|direct|concurrent|real]
 ```
 
 * `--cursors` sets the cursor count for the SendInput backend; the driver backend uses the driver's count.

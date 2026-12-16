@@ -99,6 +99,10 @@ public static class BrainTools
         public ConditionInput? When { get; set; }
         public int? WhenTimeoutMs { get; set; }
         public bool? Direct { get; set; }
+        [Description("How the hand's clicks reach the app: auto (default: straight to the window where possible, else the shared cursor), " +
+                     "direct (straight to the window only: many hands in one window at once), concurrent (direct, and the app handles it " +
+                     "on a separate thread at the same time - only for apps that tolerate it), real (the shared cursor).")]
+        public string? Input { get; set; }
     }
 
     public sealed class PlayStepInput
@@ -203,6 +207,11 @@ public static class BrainTools
             When = j.When is null ? null : ToCondition(s, j.When, index),
             WhenTimeoutMs = j.WhenTimeoutMs ?? 30_000,
             Direct = j.Direct ?? false,
+            Input = j.Input is null ? null : j.Input.Trim().ToLowerInvariant() switch
+            {
+                "auto" => InputRoute.Auto, "direct" => InputRoute.Direct, "concurrent" => InputRoute.Concurrent, "real" => InputRoute.Real,
+                _ => throw new DaemonException(ErrorCodes.BadRequest, $"job {index + 1}: input is auto, direct, concurrent or real."),
+            },
         };
     }
 
