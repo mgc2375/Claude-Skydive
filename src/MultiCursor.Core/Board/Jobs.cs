@@ -19,6 +19,15 @@ public sealed class JobSpec
     public List<string>? After { get; set; }
     /// <summary>Jobs in the same lane run one at a time, in posting order (e.g. one per window).</summary>
     public string? Lane { get; set; }
+    /// <summary>
+    /// Pre-posting: hold the job until this happens (after its dependencies finish), then decide and run it
+    /// at once - no brain turn between the situation appearing and the action. If it does not happen
+    /// within when_timeout_ms, the job is skipped (the predicted situation did not arise).
+    /// </summary>
+    public WatchCondition? When { get; set; }
+    public int WhenTimeoutMs { get; set; } = 30_000;
+    /// <summary>The brain that posted it (set by the server); each brain's looks report its own jobs.</summary>
+    public string? Brain { get; set; }
     /// <summary>What should be true after the action; the job fails if it is not, within the timeout.</summary>
     public WatchCondition? Expect { get; set; }
     public int ExpectTimeoutMs { get; set; } = 3000;
@@ -34,6 +43,8 @@ public sealed class JobOption
     public string? Description { get; set; }
     /// <summary>The gesture that carries this option out (a sequence for several steps).</summary>
     public Gesture? Do { get; set; }
+    /// <summary>Or a playbook: steps with waits and branches that run without the brain.</summary>
+    public Playbook? Run { get; set; }
     /// <summary>Deleting, overwriting, sending, closing without saving... needs a more confident decision.</summary>
     public bool Destructive { get; set; }
 }
@@ -51,6 +62,9 @@ public sealed class JobStatus
     public string? DecidedBy { get; set; }
     public int? Hand { get; set; }
     public string? Detail { get; set; }
+    public string? Brain { get; set; }
+    /// <summary>What a playbook did, step by step.</summary>
+    public List<string>? Trace { get; set; }
     public DateTime PostedAt { get; set; }
     public DateTime? EndedAt { get; set; }
     public long? DecideMs { get; set; }

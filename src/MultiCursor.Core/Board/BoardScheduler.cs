@@ -66,7 +66,9 @@ public sealed class BoardScheduler : IDisposable
                 {
                     if (string.IsNullOrWhiteSpace(o.Name) || o.Name.Equals(Jobs.None, StringComparison.OrdinalIgnoreCase))
                         errors.Add($"{where}: every option needs a name other than '{Jobs.None}' (do-nothing is added for you).");
-                    if (o.Do is null) errors.Add($"{where}: option '{o.Name}' has no action (do).");
+                    if ((o.Do is null) == (o.Run is null)) errors.Add($"{where}: option '{o.Name}' needs exactly one of do (a gesture) or run (a playbook).");
+                    if (o.Run is not null)
+                        foreach (var problem in PlaybookCheck.Problems(o.Run)) errors.Add($"{where}: option '{o.Name}': {problem}");
                 }
                 if (job.Options.Select(o => o.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count() != job.Options.Count)
                     errors.Add($"{where}: option names must be distinct.");
@@ -78,7 +80,8 @@ public sealed class BoardScheduler : IDisposable
             }
             if (errors.Count > 0) throw new GestureException(ErrorCodes.BadRequest, string.Join(" ", errors));
             foreach (var job in jobs)
-                _jobs.Add(new Entry(job, new JobStatus { Id = job.Id!, State = JobState.Queued, Judgment = job.Judgment, PostedAt = DateTime.UtcNow }));
+                _jobs.Add(new Entry(job, new JobStatus { Id = job.Id!, State = JobState.Queued, Judgment = job.Judgment, Brain = job.Brain, PostedAt = DateTime.UtcNow })
+                    { WatchSeq = _eyes.LatestSeq });
         }
         foreach (var job in jobs) _eyes.Add(PerceptionEvent.Note, $"job {job.Id} posted: {Short(job.Judgment)}");
         _wake.Release();
@@ -91,9 +94,11 @@ public sealed class BoardScheduler : IDisposable
     }
 
     /// <summary>Jobs that reached a final state after the given result number.</summary>
-    public IReadOnlyList<JobStatus> FinishedAfter(long resultSeq)
+    public IReadOnlyList<JobStatus> FinishedAfter(long resultSeq, string? brain = null)
     {
-        lock (_gate) return _jobs.Where(e => e.Status.Final && e.Status.ResultSeq > resultSeq).Select(e => Copy(e.Status)).ToList();
+        lock (_gate)
+            return _jobs.Where(e => e.Status.Final && e.Status.ResultSeq > resultSeq && (brain is null || e.Status.Brain == brain))
+                .Select(e => Copy(e.Status)).ToList();
     }
 
     public long ResultSeq => Interlocked.Read(ref _resultSeq);
@@ -127,6 +132,7 @@ public sealed class BoardScheduler : IDisposable
             catch (OperationCanceledException) { return; }
 
             List<Entry> ready;
+            List<Entry> watch = new();
             List<JobStatus> ended = new();
             lock (_gate)
             {
@@ -140,7 +146,7 @@ public sealed class BoardScheduler : IDisposable
                         Finish(e, JobState.Cancelled, $"not run: job {broken?.Status.Id} it comes after ended as {broken?.Status.State.ToString().ToLowerInvariant()}");
                         ended.Add(Copy(e.Status));
                     }
-                    else if (now - e.Status.PostedAt > TimeSpan.FromMilliseconds(e.Spec.QueueTimeoutMs))
+                    else if (!e.Triggered && now - e.Status.PostedAt > TimeSpan.FromMilliseconds(e.Spec.QueueTimeoutMs))
                     {
                         Finish(e, JobState.Failed, $"waited {e.Spec.QueueTimeoutMs} ms for its turn; nothing was done");
                         ended.Add(Copy(e.Status));
@@ -151,8 +157,15 @@ public sealed class BoardScheduler : IDisposable
                 var lanes = new HashSet<string>(_busyLanes);
                 foreach (var e in _jobs.Where(e => e.Status.State == JobState.Queued))
                 {
-                    if (_freeHands.Count == 0) break;
                     if ((e.Spec.After ?? new()).Any(d => _jobs.First(x => x.Status.Id == d).Status.State != JobState.Done)) continue;
+                    if (e.Spec.When is not null && !e.Triggered)
+                    {
+                        // Pre-posted: watch for its situation without holding a hand.
+                        e.Status.State = JobState.Waiting;
+                        watch.Add(e);
+                        continue;
+                    }
+                    if (_freeHands.Count == 0) break;
                     if (e.Spec.Lane is { } lane && !lanes.Add(lane)) continue;
                     // Reserve the hand now, so a job never decides without a hand to run on.
                     e.ReservedHand = _freeHands.Dequeue();
@@ -162,10 +175,42 @@ public sealed class BoardScheduler : IDisposable
                 foreach (var e in ready) if (e.Spec.Lane is { } l) _busyLanes.Add(l);
             }
             foreach (var s in ended) Raise(s);
+            foreach (var e in watch)
+            {
+                Raise(Copy(e.Status));
+                _ = WatchFor(e);
+            }
             if (ready.Count == 0) continue;
             foreach (var e in ready) Raise(Copy(e.Status));
             _ = DecideAndRun(ready);
         }
+    }
+
+    /// <summary>Hold a pre-posted job until its situation appears, then queue it to run straight away.</summary>
+    private async Task WatchFor(Entry e)
+    {
+        var since = DateTime.UtcNow;
+        var r = await _eyes.WaitAsync(new[] { e.Spec.When! }, TimeSpan.FromMilliseconds(e.Spec.WhenTimeoutMs), since, e.WatchSeq ?? _eyes.LatestSeq, _cts.Token)
+            .ContinueWith(t => t.IsCompletedSuccessfully ? t.Result : null).ConfigureAwait(false);
+        JobStatus? changed = null;
+        lock (_gate)
+        {
+            if (e.Status.State != JobState.Waiting) return; // cancelled meanwhile
+            if (r is { Met: true })
+            {
+                e.Triggered = true;
+                e.Status.State = JobState.Queued;
+                e.Status.Detail = $"saw {r.Description} after {r.ElapsedMs} ms";
+            }
+            else
+            {
+                Finish(e, JobState.Skipped, $"the predicted situation ({e.Spec.When!.Describe}) did not happen within {e.Spec.WhenTimeoutMs} ms");
+            }
+            changed = Copy(e.Status);
+        }
+        Raise(changed);
+        if (changed.State == JobState.Skipped) _eyes.Add(PerceptionEvent.Note, $"job {e.Status.Id} skipped: {changed.Detail}");
+        _wake.Release();
     }
 
     private async Task DecideAndRun(List<Entry> ready)
@@ -235,8 +280,23 @@ public sealed class BoardScheduler : IDisposable
         var sw = Stopwatch.StartNew();
         try
         {
-            await _arbiter.RunAsync(hand, option.Do!, _cts.Token).ConfigureAwait(false);
-            _eyes.Add(PerceptionEvent.Action, $"hand {hand} did '{option.Name}' for job {e.Status.Id}", cursor: hand);
+            if (option.Run is { } playbook)
+            {
+                var result = await new PlaybookRunner(_arbiter, _eyes, _decider, _policy, _context)
+                    .RunAsync(hand, playbook, e.Spec.Judgment, _cts.Token).ConfigureAwait(false);
+                lock (_gate) e.Status.Trace = result.Trace.ToList();
+                _eyes.Add(PerceptionEvent.Action, $"hand {hand} ran playbook '{option.Name}' for job {e.Status.Id}: {result.State.ToString().ToLowerInvariant()}", cursor: hand);
+                if (result.State != JobState.Done)
+                {
+                    Complete(e, result.State, result.Detail, sw.ElapsedMilliseconds);
+                    return;
+                }
+            }
+            else
+            {
+                await _arbiter.RunAsync(hand, option.Do!, _cts.Token).ConfigureAwait(false);
+                _eyes.Add(PerceptionEvent.Action, $"hand {hand} did '{option.Name}' for job {e.Status.Id}", cursor: hand);
+            }
             if (e.Spec.Expect is { } expect)
             {
                 var r = await _eyes.WaitAsync(new[] { expect }, TimeSpan.FromMilliseconds(e.Spec.ExpectTimeoutMs), _cts.Token).ConfigureAwait(false);
@@ -296,7 +356,7 @@ public sealed class BoardScheduler : IDisposable
     {
         Id = s.Id, State = s.State, Judgment = s.Judgment, Chosen = s.Chosen, Confidence = s.Confidence,
         Probabilities = s.Probabilities is null ? null : new(s.Probabilities), DecidedBy = s.DecidedBy, Hand = s.Hand,
-        Detail = s.Detail, PostedAt = s.PostedAt, EndedAt = s.EndedAt, DecideMs = s.DecideMs, RunMs = s.RunMs, ResultSeq = s.ResultSeq,
+        Detail = s.Detail, Brain = s.Brain, Trace = s.Trace?.ToList(), PostedAt = s.PostedAt, EndedAt = s.EndedAt, DecideMs = s.DecideMs, RunMs = s.RunMs, ResultSeq = s.ResultSeq,
     };
 
     private static string Short(string s) => s.Length <= 80 ? s : s[..77] + "...";
@@ -313,5 +373,8 @@ public sealed class BoardScheduler : IDisposable
         public JobSpec Spec { get; }
         public JobStatus Status { get; }
         public int? ReservedHand { get; set; }
+        public bool Triggered { get; set; }
+        /// <summary>Events after this count for the job's when-condition (set when it was posted).</summary>
+        public long? WatchSeq { get; set; }
     }
 }

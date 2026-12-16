@@ -41,7 +41,16 @@ internal static class ServerText
            does not call for any, and a free hand does it. post_jobs returns at once: keep looking and
            thinking while hands work. Use after for order, lane for things in the same window, expect to
            have the result checked, destructive for anything that deletes, overwrites or sends.
-        3. look again: finished jobs, and NEEDS YOU for jobs the decision model was unsure about.
+        3. look again: finished jobs, and NEEDS YOU for jobs the decision model was unsure about. When nothing on screen
+           changed, a look is text only (no image tokens): it is cheap to look often.
+
+        To go fast, spend as few of your own turns as possible:
+        - Anything with more than one screen change is a PLAYBOOK, not several jobs: do, wait for what should happen,
+          when/else to branch on what does happen, choose to let the decision model pick a branch, end "ask" for
+          anything unexpected. It runs at the speed of the screen with no turn of yours in between.
+        - Pre-post what you expect next with when: the job fires the instant its situation appears (a dialog, a value).
+        - Post many jobs at once; independent ones run in parallel on different hands. Use lane per window.
+        - Several brains can work at once (each looks and posts its own jobs; each look reports only your jobs).
 
         Rules: the keyboard and focused window are shared, so every typing step belongs in the same option as
         the click that focuses the field. Touching the real mouse pauses everything; Ctrl+Alt+Shift+X stops all.

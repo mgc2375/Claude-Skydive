@@ -38,6 +38,10 @@ public sealed class LookParams
     public int MaxEvents { get; set; } = 40;
     public string Format { get; set; } = "jpeg";
     public int Quality { get; set; } = 85;
+    /// <summary>auto (default): an image only on the first look or when something changed; always; never.</summary>
+    public string Image { get; set; } = "auto";
+    /// <summary>The brain looking: finished jobs are reported for this brain only.</summary>
+    public string? Brain { get; set; }
 }
 
 public sealed class LookResult
@@ -52,6 +56,12 @@ public sealed class LookResult
     public List<PerceptionEvent> Events { get; set; } = new();
     public int EventsDropped { get; set; }
     public List<JobStatus> Finished { get; set; } = new();
+    /// <summary>Jobs other brains finished since this brain's last look.</summary>
+    public int OthersFinished { get; set; }
+    /// <summary>Why there is no image (nothing changed), when there is none.</summary>
+    public string? NoImage { get; set; }
+    /// <summary>The brain these results were filtered for.</summary>
+    public string? Brain { get; set; }
     public List<JobStatus> Open { get; set; } = new();
     public List<CursorInfo> Cursors { get; set; } = new();
     public IReadOnlyList<int> Hands { get; set; } = Array.Empty<int>();
@@ -63,6 +73,7 @@ public sealed class LookResult
 public sealed class PostParams
 {
     public List<JobSpec> Jobs { get; set; } = new();
+    public string? Brain { get; set; }
 }
 
 public sealed class CancelParams
@@ -86,7 +97,11 @@ public static class LiveApi
         switch (method)
         {
             case LiveMethods.Post:
-                return new { ids = live.Board.Post(Read<PostParams>().Jobs) };
+            {
+                var post = Read<PostParams>();
+                foreach (var j in post.Jobs) j.Brain ??= post.Brain;
+                return new { ids = live.Board.Post(post.Jobs) };
+            }
             case LiveMethods.List:
                 return new { jobs = live.Board.List(), hands = live.Board.Hands, decider = live.Board.DeciderName };
             case LiveMethods.Cancel:
@@ -123,13 +138,28 @@ public static class LiveApi
             .Select(e => e.Ui!.Bounds!.Value).ToList();
         var plan = ClipPlanner.Plan(monitor, changed, priority, p.BudgetTokens);
         var format = p.Format?.ToLowerInvariant() == "png" ? "png" : "jpeg";
-        var image = await Task.Run(() => live.Render(plan, format, Math.Clamp(p.Quality, 50, 100)), ct).ConfigureAwait(false);
+        // A still screen needs no new picture: the brain's last one is still true. Skipping it saves the
+        // capture, the encode and, above all, the brain's image tokens and reading time.
+        var screenChanged = changed.Count > 0 || events.Any(e => e.Kind != PerceptionEvent.Note);
+        var wantImage = p.Image?.ToLowerInvariant() switch
+        {
+            "always" => true,
+            "never" => false,
+            _ => first || screenChanged,
+        };
+        var image = wantImage
+            ? await Task.Run(() => live.Render(plan, format, Math.Clamp(p.Quality, 50, 100)), ct).ConfigureAwait(false)
+            : null;
 
-        var finished = live.Board.FinishedAfter(look.LastResult).ToList();
+        var allFinished = live.Board.FinishedAfter(look.LastResult).ToList();
+        var finished = p.Brain is null ? allFinished : allFinished.Where(j => j.Brain == p.Brain || j.Brain is null).ToList();
         var result = new LookResult
         {
-            ImageBase64 = Convert.ToBase64String(image.Data),
-            MimeType = image.MimeType,
+            ImageBase64 = image is null ? "" : Convert.ToBase64String(image.Data),
+            MimeType = image?.MimeType ?? "",
+            NoImage = image is null ? (p.Image == "never" ? "not asked for" : "nothing on screen changed since your last look; your last image is still current") : null,
+            OthersFinished = allFinished.Count - finished.Count,
+            Brain = p.Brain,
             Mapping = plan.Base,
             Crops = plan.Crops.ToList(),
             Waited = waited,
@@ -142,7 +172,7 @@ public static class LiveApi
             Decider = live.Board.DeciderName,
             Paused = arbiter.PauseReason,
         };
-        if (live.Folder is { } folder)
+        if (live.Folder is { } folder && image is not null)
         {
             try
             {
@@ -154,7 +184,7 @@ public static class LiveApi
 
         look.LastLook = DateTime.UtcNow;
         look.LastEvent = all.Count > 0 ? all[^1].Seq : Math.Max(look.LastEvent, live.Eyes.LatestSeq);
-        look.LastResult = Math.Max(look.LastResult, finished.Select(f => f.ResultSeq).DefaultIfEmpty(0).Max());
+        look.LastResult = Math.Max(look.LastResult, allFinished.Select(f => f.ResultSeq).DefaultIfEmpty(0).Max());
         result.LookMs = sw.ElapsedMilliseconds;
         return result;
     }

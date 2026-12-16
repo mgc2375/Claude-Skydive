@@ -27,6 +27,7 @@ public static class BrainTools
         [Description("Image budget in tokens (default 3000; more = sharper close-ups).")] int budget_tokens = 3000,
         [Description("0 = primary monitor (default).")] int? monitor = null,
         [Description("png for lossless (small text), jpeg default.")] string? format = null,
+        [Description("auto (default): an image only when something changed since your last look; always; never.")] string? image = null,
         CancellationToken ct = default) =>
         Guard(async () =>
         {
@@ -34,19 +35,22 @@ public static class BrainTools
             {
                 Monitor = monitor ?? s.Monitor ?? 0, BudgetTokens = budget_tokens, TimeoutMs = timeout_ms, Format = format ?? "jpeg",
                 Until = until?.Select((c, i) => ToCondition(s, c, i)).ToList(),
+                Image = image ?? "auto", Brain = s.Daemon.Name,
             };
             var r = await s.Daemon.CallAsync<LookResult>(LiveMethods.Look, p, ct);
             s.Mapping = r.Mapping;
             s.Monitor = p.Monitor;
-            return Result(Convert.FromBase64String(r.ImageBase64), r.MimeType, Describe(r));
+            return r.ImageBase64.Length == 0 ? Text(Describe(r)) : Result(Convert.FromBase64String(r.ImageBase64), r.MimeType, Describe(r));
         });
 
     [McpServerTool(Name = "post_jobs")]
     [Description("Post jobs for the hands and return at once (do not wait; look later). Each job is your judgment in words plus the " +
                  "actions that could carry it out; the decision model picks the right one (or none) and a free hand does it, several " +
-                 "jobs at once. Use after to order jobs, lane to keep jobs that touch the same window one at a time, expect to have " +
-                 "the result checked, destructive on options that delete/overwrite/send. direct: true runs a single safe option " +
-                 "without the decision model when you have already decided.")]
+                 "jobs at once. An option is steps (one uninterrupted action) or a playbook (act, wait, branch on what happens, ask the " +
+                 "decision model, end) that runs without you - use playbooks for anything with more than one screen change. " +
+                 "when: pre-post a job that fires the moment a predicted situation appears (a dialog, a value) with no look in between. " +
+                 "after orders jobs, lane keeps jobs in one window one at a time, expect checks the result, destructive marks " +
+                 "delete/overwrite/send options. direct: true runs a single safe option without the decision model.")]
     public static Task<CallToolResult> PostJobs(CursorSession s,
         [Description("The jobs. Coordinates are pixel positions in your latest look.")] JobInput[] jobs,
         CancellationToken ct = default) =>
@@ -54,7 +58,7 @@ public static class BrainTools
         {
             if (s.Mapping is null) throw new DaemonException(ErrorCodes.BadRequest, "Look first: coordinates are positions in your latest look.");
             var specs = jobs.Select((j, i) => ToSpec(s, j, i)).ToList();
-            var r = await s.Daemon.CallAsync<PostResult>(LiveMethods.Post, new PostParams { Jobs = specs }, ct);
+            var r = await s.Daemon.CallAsync<PostResult>(LiveMethods.Post, new PostParams { Jobs = specs, Brain = s.Daemon.Name }, ct);
             return Text($"Posted {r.Ids.Count} job(s): {string.Join(", ", r.Ids)}. They run now; look to see results.");
         });
 
@@ -91,15 +95,54 @@ public static class BrainTools
         public string? Lane { get; set; }
         public ConditionInput? Expect { get; set; }
         public int? ExpectTimeoutMs { get; set; }
+        [Description("Hold the job until this happens, then run it at once (pre-posting).")]
+        public ConditionInput? When { get; set; }
+        public int? WhenTimeoutMs { get; set; }
         public bool? Direct { get; set; }
+    }
+
+    public sealed class PlayStepInput
+    {
+        public string? Id { get; set; }
+        [Description("Steps to do as one uninterrupted action (like cursor_sequence steps).")]
+        public CursorTools.SequenceStep[]? Do { get; set; }
+        [Description("Wait until any of these happens.")]
+        public ConditionInput[]? Wait { get; set; }
+        [Description("Branches: the first condition to happen picks the step id to go to.")]
+        public BranchInput[]? When { get; set; }
+        [Description("Ask the decision model which option fits now; each names the step id to go to.")]
+        public ChoiceInput[]? Choose { get; set; }
+        public string? Go { get; set; }
+        [Description("done, fail, or ask (hand back to the brain).")]
+        public string? End { get; set; }
+        public string? Say { get; set; }
+        public int? TimeoutMs { get; set; }
+        [Description("On timeout for wait/when: fail (default), continue, done, or a step id.")]
+        public string? Else { get; set; }
+    }
+
+    public sealed class BranchInput
+    {
+        public ConditionInput If { get; set; } = null!;
+        public string Go { get; set; } = "";
+    }
+
+    public sealed class ChoiceInput
+    {
+        public string Name { get; set; } = "";
+        public string? Description { get; set; }
+        public string Go { get; set; } = "";
     }
 
     public sealed class OptionInput
     {
         public string Name { get; set; } = "";
         public string? Description { get; set; }
-        [Description("The steps, like cursor_sequence: {action: click|double_click|right_click|drag|move|hover|scroll|type|keys|wait, ...}.")]
-        public CursorTools.SequenceStep[] Steps { get; set; } = Array.Empty<CursorTools.SequenceStep>();
+        [Description("Steps for one uninterrupted action, like cursor_sequence: {action: click|double_click|right_click|drag|move|hover|scroll|type|keys|wait, ...}.")]
+        public CursorTools.SequenceStep[]? Steps { get; set; }
+        [Description("Or a playbook: [{id?, do|wait|when|choose|go|end, timeout_ms?, else?}] that runs without you.")]
+        public PlayStepInput[]? Playbook { get; set; }
+        public int? PlaybookTimeoutMs { get; set; }
         public bool? Destructive { get; set; }
     }
 
@@ -139,20 +182,51 @@ public static class BrainTools
             Judgment = j.Judgment,
             Options = j.Options.Select(o =>
             {
-                if (o.Steps.Length == 0) throw new DaemonException(ErrorCodes.BadRequest, $"job {index + 1} option '{o.Name}': give its steps.");
-                var steps = o.Steps.Select((st, k) => CursorTools.BuildStep(s, st, k)).ToList();
+                var where = $"job {index + 1} option '{o.Name}'";
+                if ((o.Steps is { Length: > 0 }) == (o.Playbook is { Length: > 0 }))
+                    throw new DaemonException(ErrorCodes.BadRequest, $"{where}: give steps or a playbook (one of them).");
                 return new JobOption
                 {
                     Name = o.Name, Description = o.Description, Destructive = o.Destructive ?? false,
-                    Do = steps.Count == 1 && steps[0] is not WaitGesture ? steps[0] : new SequenceGesture { Steps = steps, Atomic = true },
+                    Do = o.Steps is { Length: > 0 } st ? Gesture(s, st) : null,
+                    Run = o.Playbook is { Length: > 0 } pb ? new Board.Playbook
+                    {
+                        TimeoutMs = o.PlaybookTimeoutMs ?? 60_000,
+                        Steps = pb.Select((p, k) => ToPlayStep(s, p, $"{where} playbook step {k + 1}")).ToList(),
+                    } : null,
                 };
             }).ToList(),
             After = j.After?.ToList(),
             Lane = j.Lane,
             Expect = j.Expect is null ? null : ToCondition(s, j.Expect, index),
             ExpectTimeoutMs = j.ExpectTimeoutMs ?? 3000,
+            When = j.When is null ? null : ToCondition(s, j.When, index),
+            WhenTimeoutMs = j.WhenTimeoutMs ?? 30_000,
             Direct = j.Direct ?? false,
         };
+    }
+
+    private static Gesture Gesture(CursorSession s, CursorTools.SequenceStep[] steps)
+    {
+        var built = steps.Select((st, k) => CursorTools.BuildStep(s, st, k)).ToList();
+        return built.Count == 1 && built[0] is not WaitGesture ? built[0] : new SequenceGesture { Steps = built, Atomic = true };
+    }
+
+    private static PlayStep ToPlayStep(CursorSession s, PlayStepInput p, string where)
+    {
+        try
+        {
+            return new PlayStep
+            {
+                Id = p.Id,
+                Do = p.Do is { Length: > 0 } d ? Gesture(s, d) : null,
+                Wait = p.Wait?.Select((c, i) => ToCondition(s, c, i)).ToList(),
+                When = p.When?.Select((b, i) => new PlayBranch { If = ToCondition(s, b.If, i), Go = b.Go }).ToList(),
+                Choose = p.Choose?.Select(c => new PlayChoice { Name = c.Name, Description = c.Description, Go = c.Go }).ToList(),
+                Go = p.Go, End = p.End, Say = p.Say, TimeoutMs = p.TimeoutMs ?? 5000, Else = p.Else,
+            };
+        }
+        catch (DaemonException ex) { throw new DaemonException(ex.Code, $"{where}: {ex.Message}"); }
     }
 
     private static WatchCondition ToCondition(CursorSession s, ConditionInput c, int index)
@@ -182,6 +256,7 @@ public static class BrainTools
         var m = r.Mapping;
         var sb = new StringBuilder();
         if (r.Waited is not null) sb.AppendLine($"Waited: {System.Text.Json.JsonSerializer.Serialize(r.Waited, Json.Options)}");
+        if (r.NoImage is not null) sb.AppendLine($"No image: {r.NoImage}.");
         sb.AppendLine($"Top {m.ImageWidth}x{m.ImageHeight} of the image is the whole screen (1 px = {m.Scale:0.##} screen px): use its coordinates.");
         foreach (var c in r.Crops) sb.AppendLine($"Close-up {c.Label}");
         if (r.Paused is not null) sb.AppendLine($"PAUSED: {r.Paused}");
@@ -198,7 +273,8 @@ public static class BrainTools
             sb.AppendLine("Finished:");
             foreach (var j in done) sb.AppendLine("  " + JobLine(j));
         }
-        if (r.Open.Count > 0) sb.AppendLine($"Open: {string.Join(", ", r.Open.Select(j => $"{j.Id} [{j.State}]"))}");
+        if (r.OthersFinished > 0) sb.AppendLine($"Other brains' jobs finished since your last look: {r.OthersFinished}.");
+        if (r.Open.Count > 0) sb.AppendLine($"Open: {string.Join(", ", r.Open.Select(j => $"{j.Id} [{j.State}]" + (j.Brain is { } b && b != r.Brain ? $" ({b})" : "")))}");
         if (r.Events.Count > 0)
         {
             sb.AppendLine($"Events{(r.EventsDropped > 0 ? $" (latest {r.Events.Count}; {r.EventsDropped} older not shown)" : "")}:");
@@ -226,7 +302,8 @@ public static class BrainTools
 
     private static string JobLine(JobStatus j) =>
         $"{j.Id} [{j.State}]" + (j.Chosen is null ? "" : $" chose '{j.Chosen}'" + (j.Confidence is { } c ? $" ({c:0.00}, {j.DecidedBy})" : "")) +
-        (j.Detail is null ? "" : $": {j.Detail}");
+        (j.Detail is null ? "" : $": {j.Detail}") +
+        (j.Trace is { Count: > 0 } t && j.State != JobState.Done ? $"\n      trace: {string.Join(" | ", t.TakeLast(6))}" : "");
 
     private static async Task<CallToolResult> Guard(Func<Task<CallToolResult>> body)
     {

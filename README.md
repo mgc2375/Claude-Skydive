@@ -17,8 +17,8 @@ Claude works a Windows desktop live, with the seeing and thinking separate from 
   `jobs/results/`. A brain can also post jobs by dropping JSON into `jobs/inbox/`.
 
 > **Status: not yet run on Windows.** What is tested off Windows:
-> * The scheduler, eyes, clip packing, job board, live folder, server and the agent and brain
->   tools: 58 tests, with fake screens and hands.
+> * The scheduler, eyes, clip packing, job board, playbooks, live folder, server and the agent and
+>   brain tools, plus a benchmark: 67 tests, with fake or simulated screens and hands.
 > * The native decision model matches the Python Laya reference on real model weights (4 parity
 >   tests).
 >
@@ -127,12 +127,39 @@ The driver is test-signed, so Windows only loads it with test signing on, and th
 Boot off. Shipping it signed for normal machines needs an EV certificate and Microsoft attestation
 signing. `uninstall-driver.ps1` removes it.
 
+## Speed: few brain turns
+
+Claude takes a few seconds per turn, and nothing here can change that. So the design is about needing
+as few turns as possible:
+
+* **Playbooks.** A job's action can be a short plan: do, wait for what should happen, branch on what
+  does happen, let the decision model choose a branch, or hand back (`ask`) when something is
+  unexpected. It runs locally at screen speed.
+* **Pre-posted jobs.** A job with `when` waits for its situation (a dialog, a value) and fires the
+  moment it appears.
+* **Parallel hands.** Independent jobs run at once. A `lane` keeps one window's jobs in order.
+* **Several brains.** Each brain posts its own jobs, and its looks report only those.
+* **Cheap looks.** No image when nothing changed since your last look.
+
+Benchmark on a simulated desktop (`BenchmarkTests`). Task: change Width to 926 in 6 dialogs. Each
+dialog opens 200 ms after its button is clicked and closes 100 ms after OK. A brain turn is counted
+as 3 s.
+
+| Approach | Brain turns | Local time | Total |
+|---|---|---|---|
+| One action per turn (classic computer use) | 30 | 2.6 s | ~93 s |
+| Playbooks + 4 hands | 3 | 1.0 s | ~10 s (9.3x) |
+
+A playbook noticed its dialog opening within one frame. A pre-posted job opened, filled and closed a
+dialog 610 ms after being posted, of which 250 ms was the dialog's own delay. These are simulated
+apps; the real numbers come from running it on Windows.
+
 ## Brain tools (MCP)
 
-* `look(until?, timeout_ms?, budget_tokens?)`: the clip since your last look, plus events and finished jobs.
+* `look(until?, timeout_ms?, budget_tokens?, image?)`: the clip since your last look (text only if nothing changed), plus events and your finished jobs.
 * `post_jobs(jobs)`: returns at once. Each job has:
-  * a judgment and options, where each option has steps
-  * `after`, `lane`, `expect`, `destructive` and `direct`, as needed
+  * a judgment and options, where each option is `steps` or a `playbook`
+  * `when`, `after`, `lane`, `expect`, `destructive` and `direct`, as needed
 * `jobs()`, `cancel_jobs(ids)`.
 * The direct cursor tools (`cursor_*`) still work. A brain only takes a cursor slot if it uses them.
 

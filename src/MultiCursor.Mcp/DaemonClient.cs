@@ -36,6 +36,8 @@ public sealed class DaemonClient : IAsyncDisposable
     }
 
     public CursorInfo? Cursor { get; private set; }
+    /// <summary>This agent's name: its cursor label, and the brain name its jobs are filed under.</summary>
+    public string Name => _name;
     public HelloResult? Hello { get; private set; }
     /// <summary>Set when the connection had to be re-established; read once and cleared.</summary>
     public string? Notice { get; set; }

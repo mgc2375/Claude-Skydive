@@ -124,9 +124,16 @@ public sealed class PerceptionHub
     public sealed record WaitResult(bool Met, int? Index, string Description, long ElapsedMs, long SinceSeq, DateTime Since);
 
     /// <summary>Wait until any of the conditions holds (checked on every frame and event), or the timeout.</summary>
-    public async Task<WaitResult> WaitAsync(IReadOnlyList<WatchCondition> any, TimeSpan timeout, CancellationToken ct = default)
+    public Task<WaitResult> WaitAsync(IReadOnlyList<WatchCondition> any, TimeSpan timeout, CancellationToken ct = default) =>
+        WaitAsync(any, timeout, DateTime.UtcNow, LatestSeq, ct);
+
+    /// <summary>
+    /// The same, counting only what happened after <paramref name="since"/> / <paramref name="sinceSeq"/>. Take
+    /// both just before acting, so a dialog that opens while the click is still being made is not missed.
+    /// </summary>
+    public async Task<WaitResult> WaitAsync(IReadOnlyList<WatchCondition> any, TimeSpan timeout, DateTime since, long sinceSeq, CancellationToken ct = default)
     {
-        var w = new Waiter(any, DateTime.UtcNow, LatestSeq);
+        var w = new Waiter(any, since, sinceSeq);
         lock (_gate) _waiters.Add(w);
         CheckWaiters();
         using var reg = ct.Register(() => w.Done.TrySetCanceled());

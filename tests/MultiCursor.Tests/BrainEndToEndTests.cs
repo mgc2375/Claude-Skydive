@@ -87,6 +87,71 @@ public sealed class BrainEndToEndTests : IDisposable
         Assert.Contains("Look first", TextOf(r));
     }
 
+    [Fact]
+    public async Task Each_brain_sees_its_own_results_and_a_still_screen_sends_no_image()
+    {
+        var alpha = new CursorSession(new DaemonClient("alpha", null));
+        var beta = new CursorSession(new DaemonClient("beta", null));
+        var first = await BrainTools.Look(alpha);
+        Assert.Contains(first.Content, c => c is ImageContentBlock); // the first look always has a picture
+        await BrainTools.Look(beta);
+
+        BrainTools.JobInput Job(string id) => new()
+        {
+            Id = id, Judgment = $"do {id}", Direct = true,
+            Options = new[] { new BrainTools.OptionInput { Name = "go", Steps = new[] { new CursorTools.SequenceStep { Action = "keys", Combo = "f5" } } } },
+        };
+        await BrainTools.PostJobs(alpha, new[] { Job("a1") });
+        await BrainTools.PostJobs(beta, new[] { Job("b1") });
+        await Task.Delay(300);
+
+        var a = TextOf(await BrainTools.Look(alpha, image: "auto"));
+        Assert.Contains("a1 [Done]", a);
+        Assert.DoesNotContain("b1 [Done]", a);
+        Assert.Contains("Other brains' jobs finished since your last look: 1", a);
+
+        // Nothing on screen changed (the fake screen is still): text only, no image tokens spent.
+        var still = await BrainTools.Look(alpha);
+        Assert.DoesNotContain(still.Content, c => c is ImageContentBlock);
+        Assert.Contains("No image", TextOf(still));
+    }
+
+    [Fact]
+    public async Task A_brain_posts_a_playbook_and_a_pre_posted_job()
+    {
+        var brain = new CursorSession(new DaemonClient("brain", null));
+        await BrainTools.Look(brain);
+        var r = await BrainTools.PostJobs(brain, new[]
+        {
+            new BrainTools.JobInput
+            {
+                Id = "pb", Judgment = "press F2, wait for the rename box, type the name", Direct = true,
+                Options = new[] { new BrainTools.OptionInput { Name = "rename", Playbook = new[]
+                {
+                    new BrainTools.PlayStepInput { Do = new[] { new CursorTools.SequenceStep { Action = "keys", Combo = "f2" } } },
+                    new BrainTools.PlayStepInput { Wait = new[] { new BrainTools.ConditionInput { Type = "ui", Kind = "focus", NameContains = "rename" } }, TimeoutMs = 2000 },
+                    new BrainTools.PlayStepInput { Do = new[] { new CursorTools.SequenceStep { Action = "type", Text = "D-14" } } },
+                } } },
+            },
+            new BrainTools.JobInput
+            {
+                Id = "pre", Judgment = "if a warning appears, accept it", Direct = true, WhenTimeoutMs = 3000,
+                When = new BrainTools.ConditionInput { Type = "ui", Kind = "window_opened", NameContains = "Warning" },
+                Options = new[] { new BrainTools.OptionInput { Name = "ok", Steps = new[] { new CursorTools.SequenceStep { Action = "keys", Combo = "enter" } } } },
+            },
+        });
+        Assert.NotEqual(true, r.IsError);
+        await Task.Delay(100);
+        _eyes.Add(UiKinds.Focus, "focus", ui: new UiInfo("rename box", "Edit", null, "Explorer", null, null));
+        _eyes.Add(UiKinds.WindowOpened, "warning", ui: new UiInfo("Warning", "Window", null, "Warning", null, null));
+        for (var i = 0; i < 60 && _board.List().Any(j => !j.Final); i++) await Task.Delay(25);
+        var jobs = _board.List().ToDictionary(j => j.Id);
+        Assert.Equal(JobState.Done, jobs["pb"].State);
+        Assert.Equal(JobState.Done, jobs["pre"].State);
+        Assert.Contains("text D-14", _backend.Events);
+        Assert.Contains(jobs["pb"].Trace!, t => t.Contains("saw"));
+    }
+
     public void Dispose()
     {
         _server.Dispose();
