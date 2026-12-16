@@ -4,6 +4,7 @@ using MultiCursor.Daemon.Overlay;
 namespace MultiCursor.Daemon;
 
 /// <summary>
+/// multicursord --selftest     check everything Windows-only on this PC and report PASS/FAIL
 /// multicursord [--backend auto|driver|sendinput] [--cursors N] [--hide-markers-in-screenshots]
 ///              [--hands N] [--fps N] [--live-dir DIR] [--laya DIR] [--no-laya] [--no-live]
 ///              [--input auto|direct|concurrent|real]   how hands' clicks reach apps (default auto)
@@ -14,6 +15,20 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        if (args.Length >= 2 && args[0] == "--selftest-app")
+        {
+            Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
+            Application.EnableVisualStyles();
+            Application.Run(new SelfTest.SelfTestApp(args[1]));
+            return 0;
+        }
+        if (args.Contains("--selftest"))
+        {
+            TimeBeginPeriod(1);
+            Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
+            try { return SelfTest.SelfTest.Run(); }
+            finally { TimeEndPeriod(1); }
+        }
         using var single = new Mutex(true, @"Local\MultiCursorDaemon", out var first);
         if (!first)
         {

@@ -269,3 +269,15 @@ msbuild driver\MultiCursorVhf.vcxproj /p:Configuration=Release /p:Platform=x64  
 * Windows has one keyboard focus and one foreground window. `cursor_type` and `cursor_keys` take a focus point so the click and the typing happen together.
 * An application that runs one command at a time (Revit, AutoCAD) still runs one command at a time. Two agents in one Revit take turns between gestures, and one agent's half-finished command is another agent's context.
 * Input into an elevated window needs the daemon to run elevated too (Windows UIPI).
+
+## First run on a new PC: the self test
+
+```
+multicursord --selftest
+```
+
+It opens a small test window and, in about 20 seconds, checks the things that only Windows can show:
+the hook DLL loads, two hands drag two sliders in the same window at the same time, two hands type
+into two fields at the same time, a real-cursor click lands, text reading (OCR) and image matching
+work, and the screen grabber keeps up. Leave the mouse alone while it runs. It prints PASS/FAIL per
+check and saves the result to `selftest.txt` next to the daemon's other files.
