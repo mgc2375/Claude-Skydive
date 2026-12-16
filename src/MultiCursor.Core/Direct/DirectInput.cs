@@ -54,6 +54,9 @@ public sealed class DirectInput
 
     public DirectInput(IWindowSystem ws) => _ws = ws;
 
+    /// <summary>Turns text / image targets into points as each gesture runs (set by the arbiter).</summary>
+    public Func<Gesture, CancellationToken, Task<Gesture>>? Resolve { get; set; }
+
     public int DragStepPx { get; init; } = 24;
     public int DragStepMs { get; init; } = 2;
 
@@ -86,6 +89,11 @@ public sealed class DirectInput
         if (hand is < 1 or > 63) throw new GestureException(ErrorCodes.BadRequest, "direct input supports hands 1-63.");
         var s = State(hand);
         var flags = concurrent ? ConcurrentFlag : 0;
+        if (g is not SequenceGesture && Sight.Targets.Has(g))
+        {
+            if (Resolve is null) throw new GestureException(ErrorCodes.Failed, "this PC has no local sight, so text and image targets are not available.");
+            g = await Resolve(g, ct).ConfigureAwait(false);
+        }
         switch (g)
         {
             case MoveGesture m:

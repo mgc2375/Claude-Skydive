@@ -62,6 +62,54 @@ public static class BrainTools
             return Text($"Posted {r.Ids.Count} job(s): {string.Join(", ", r.Ids)}. They run now; look to see results.");
         });
 
+    [McpServerTool(Name = "remember_image")]
+    [Description("Remember what is in an area of your latest look (an icon, a button, a label) under a name. Steps can then target it " +
+                 "(target_image) and conditions wait for it (seen/gone), found on screen by the PC wherever it appears, with no look needed.")]
+    public static Task<CallToolResult> RememberImage(CursorSession s, string name,
+        [Description("Area in look-image pixels: left.")] double x, double y, double width, double height, CancellationToken ct = default) =>
+        Guard(async () =>
+        {
+            var tl = s.ToScreen(x, y);
+            var m = s.Mapping!;
+            var region = new[] { tl.X, tl.Y, Math.Max(1, (int)Math.Round(width * m.Scale)), Math.Max(1, (int)Math.Round(height * m.Scale)) };
+            var r = await s.Daemon.CallAsync<RememberResult>(LiveMethods.Remember, new RememberParams { Name = name, Region = region }, ct);
+            return Text($"Remembered '{r.Remembered}' ({r.Width}x{r.Height} screen px). Remembered images: {string.Join(", ", r.Images)}.");
+        });
+
+    [McpServerTool(Name = "read_text", ReadOnly = true)]
+    [Description("Read the text in an area (or the whole screen) on the PC and get it back as text with positions in your look's " +
+                 "coordinates - much cheaper than an image when you only need words, numbers or values.")]
+    public static Task<CallToolResult> ReadText(CursorSession s, double? x = null, double? y = null, double? width = null, double? height = null,
+        CancellationToken ct = default) =>
+        Guard(async () =>
+        {
+            int[]? region = null;
+            if (x is not null || y is not null || width is not null || height is not null)
+            {
+                if (x is null || y is null || width is null || height is null) throw new DaemonException(ErrorCodes.BadRequest, "give x, y, width and height, or none.");
+                var tl = s.ToScreen(x.Value, y.Value);
+                region = new[] { tl.X, tl.Y, Math.Max(1, (int)Math.Round(width.Value * s.Mapping!.Scale)), Math.Max(1, (int)Math.Round(height.Value * s.Mapping.Scale)) };
+            }
+            var r = await s.Daemon.CallAsync<ReadResult>(LiveMethods.Read, new ReadParams { Region = region }, ct);
+            var sb = new StringBuilder($"{r.Lines.Count} line(s):\n");
+            foreach (var l in r.Lines)
+            {
+                var where = s.Mapping is null ? l.Bounds.ToString() : $"({s.Mapping.ToImage(new PointPx(l.Bounds.X, l.Bounds.Y)).X:0},{s.Mapping.ToImage(new PointPx(l.Bounds.X, l.Bounds.Y)).Y:0})";
+                sb.AppendLine($"  {where} {l.Text}");
+            }
+            return Text(sb.ToString());
+        });
+
+    public sealed class RememberResult
+    {
+        public string Remembered { get; set; } = "";
+        public int Width { get; set; }
+        public int Height { get; set; }
+        public List<string> Images { get; set; } = new();
+    }
+
+    public sealed class ReadResult { public List<Sight.TextHit> Lines { get; set; } = new(); }
+
     [McpServerTool(Name = "jobs", ReadOnly = true)]
     [Description("Every job on the board with its state, the decision model's choice and confidence, and the outcome.")]
     public static Task<CallToolResult> Jobs(CursorSession s, CancellationToken ct = default) =>
@@ -152,8 +200,13 @@ public static class BrainTools
 
     public sealed class ConditionInput
     {
-        [Description("changed (an area changes), stable (an area stays still for ms), ui (a window/menu/focus/value event).")]
+        [Description("changed (an area changes), stable (an area stays still for ms), ui (a window/menu/focus/value event), " +
+                     "seen (text or a remembered image is on screen), gone (it is not).")]
         public string Type { get; set; } = "";
+        [Description("seen/gone: the text to look for (read on the PC, no image needed).")]
+        public string? Text { get; set; }
+        [Description("seen/gone: a remembered image's name.")]
+        public string? Image { get; set; }
         [Description("Area in look-image pixels; omit for the whole screen.")]
         public double? X { get; set; }
         public double? Y { get; set; }
@@ -254,7 +307,14 @@ public static class BrainTools
             "changed" => new ChangedCondition { Region = Region() },
             "stable" => new StableCondition { Region = Region(), Ms = c.Ms ?? 300 },
             "ui" => new UiCondition { Kind = c.Kind, NameContains = c.NameContains, ControlType = c.ControlType, WindowContains = c.WindowContains, ValueContains = c.ValueContains },
-            _ => throw new DaemonException(ErrorCodes.BadRequest, $"condition {index + 1}: type is changed, stable or ui."),
+            "seen" or "gone" => new SeenCondition
+            {
+                Present = c.Type.Trim().Equals("seen", StringComparison.OrdinalIgnoreCase),
+                Target = (c.Text is null) == (c.Image is null)
+                    ? throw new DaemonException(ErrorCodes.BadRequest, $"condition {index + 1}: seen/gone needs text or image (one of them).")
+                    : new Sight.Target { Text = c.Text, Image = c.Image, Region = Region() },
+            },
+            _ => throw new DaemonException(ErrorCodes.BadRequest, $"condition {index + 1}: type is changed, stable, ui, seen or gone."),
         };
     }
 

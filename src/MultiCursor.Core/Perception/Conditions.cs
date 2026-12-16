@@ -7,6 +7,7 @@ namespace MultiCursor.Perception;
 [JsonDerivedType(typeof(ChangedCondition), "changed")]
 [JsonDerivedType(typeof(StableCondition), "stable")]
 [JsonDerivedType(typeof(UiCondition), "ui")]
+[JsonDerivedType(typeof(SeenCondition), "seen")]
 public abstract class WatchCondition
 {
     [JsonIgnore] public abstract string Describe { get; }
@@ -61,4 +62,12 @@ public static class UiKinds
 {
     public const string WindowOpened = "window_opened", WindowClosed = "window_closed", Focus = "focus",
         MenuOpened = "menu_opened", MenuClosed = "menu_closed", Value = "value";
+}
+
+/// <summary>Text or a remembered image is on screen (or, with present = false, gone) - read locally, no brain turn.</summary>
+public sealed class SeenCondition : WatchCondition
+{
+    public MultiCursor.Sight.Target Target { get; set; } = null!;
+    public bool Present { get; set; } = true;
+    public override string Describe => $"{Target.Describe} {(Present ? "on screen" : "gone")}";
 }

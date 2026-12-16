@@ -16,6 +16,8 @@ public sealed class PerceptionHub
     private long _seq;
 
     public ChangeTracker Changes { get; }
+    /// <summary>Local sight, for "seen" conditions (text or an image on screen).</summary>
+    public MultiCursor.Sight.Finder? Finder { get; set; }
     /// <summary>Areas never counted as changes (agents' own cursor markers).</summary>
     public Func<RectPx, bool>? Ignore { get; set; }
     public DateTime LastFrameAt { get; private set; } = DateTime.MinValue;
@@ -111,6 +113,7 @@ public sealed class PerceptionHub
         StableCondition st => now - Max(since, Changes.LastChangeIn(Region(st.Region))) >= TimeSpan.FromMilliseconds(st.Ms)
                               && LastFrameAt >= now - TimeSpan.FromMilliseconds(Math.Max(500, st.Ms)),
         UiCondition ui => EventsAfter(sinceSeq, MaxEvents).Any(ui.Matches),
+        SeenCondition => false, // answered by the waiter's own looking loop
         _ => false,
     };
 
@@ -136,9 +139,40 @@ public sealed class PerceptionHub
         var w = new Waiter(any, since, sinceSeq);
         lock (_gate) _waiters.Add(w);
         CheckWaiters();
+        // Text and images are read locally: look again whenever the area changed (at most every 100 ms).
+        var seen = any.Select((c, i) => (c, i)).Where(x => x.c is SeenCondition).ToList();
+        using var looking = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        if (seen.Count > 0)
+        {
+            if (Finder is null) throw new GestureException(ErrorCodes.Failed, "this PC has no local sight, so text and image conditions are not available.");
+            _ = Task.Run(async () =>
+            {
+                var checkedAt = new Dictionary<int, DateTime>();
+                while (!looking.IsCancellationRequested && !w.Done.Task.IsCompleted)
+                {
+                    foreach (var (c, i) in seen)
+                    {
+                        var sc = (SeenCondition)c;
+                        var region = sc.Target.Region is { Length: 4 } r ? new RectPx(r[0], r[1], r[2], r[3]) : (Changes.Last?.Source ?? default);
+                        var last = checkedAt.TryGetValue(i, out var t) ? t : DateTime.MinValue;
+                        if (last != DateTime.MinValue && region.Width > 0 && Changes.LastChangeIn(region) <= last) continue;
+                        checkedAt[i] = DateTime.UtcNow;
+                        try
+                        {
+                            var hits = await Finder.FindAllAsync(sc.Target, looking.Token).ConfigureAwait(false);
+                            if ((hits.Count >= sc.Target.Occurrence) == sc.Present) { w.Done.TrySetResult(i); break; }
+                        }
+                        catch (OperationCanceledException) { return; }
+                        catch (GestureException ex) { w.Done.TrySetException(ex); return; }
+                    }
+                    try { await Task.Delay(100, looking.Token).ConfigureAwait(false); } catch (OperationCanceledException) { return; }
+                }
+            }, looking.Token);
+        }
         using var reg = ct.Register(() => w.Done.TrySetCanceled());
         var finished = await Task.WhenAny(w.Done.Task, Task.Delay(timeout, ct)).ConfigureAwait(false);
         lock (_gate) _waiters.Remove(w);
+        looking.Cancel();
         var elapsed = (long)(DateTime.UtcNow - w.Since).TotalMilliseconds;
         if (finished == w.Done.Task)
         {

@@ -197,15 +197,29 @@ public static class CursorTools
         public int? Dx { get; set; }
         public int? DwellMs { get; set; }
         public int? Ms { get; set; }
+        [Description("Instead of x/y: click/hover/scroll on this text, read on screen when the step runs.")]
+        public string? TargetText { get; set; }
+        [Description("Instead of x/y: on this remembered image (see remember_image).")]
+        public string? TargetImage { get; set; }
+        [Description("Which match, 1 = first (reading order).")]
+        public int? TargetIndex { get; set; }
+        [Description("For type/keys: click this text (or image) first, instead of focus_x/focus_y.")]
+        public string? FocusText { get; set; }
+        public string? FocusImage { get; set; }
     }
 
     internal static Gesture BuildStep(CursorSession s, SequenceStep st, int index)
     {
         try
         {
+            var target = st.TargetText is not null || st.TargetImage is not null
+                ? new Sight.Target { Text = st.TargetText, Image = st.TargetImage, Occurrence = st.TargetIndex ?? 1 } : null;
+            var focusTarget = st.FocusText is not null || st.FocusImage is not null
+                ? new Sight.Target { Text = st.FocusText, Image = st.FocusImage } : null;
             PointPx At()
             {
-                if (st.X is null || st.Y is null) throw new DaemonException(ErrorCodes.BadRequest, "needs x and y.");
+                if (target is not null) return default;
+                if (st.X is null || st.Y is null) throw new DaemonException(ErrorCodes.BadRequest, "needs x and y (or target_text / target_image).");
                 return s.ToScreen(st.X.Value, st.Y.Value);
             }
             PointPx? Focus()
@@ -223,7 +237,7 @@ public static class CursorTools
                     var p = At();
                     var count = st.Action.StartsWith("double", StringComparison.OrdinalIgnoreCase) ? 2 : st.Count ?? 1;
                     var button = st.Action.StartsWith("right", StringComparison.OrdinalIgnoreCase) ? MouseButton.Right : ParseButton(st.Button ?? "left");
-                    return new ClickGesture { X = p.X, Y = p.Y, Button = button, Count = count, Modifiers = mods };
+                    return new ClickGesture { X = p.X, Y = p.Y, Button = button, Count = count, Modifiers = mods, Target = target };
                 }
                 case "drag":
                     if (st.Path is null) throw new DaemonException(ErrorCodes.BadRequest, "needs path.");
@@ -236,17 +250,17 @@ public static class CursorTools
                         Modifiers = mods,
                     };
                 case "move": { var p = At(); return new MoveGesture { X = p.X, Y = p.Y }; }
-                case "hover": { var p = At(); return new HoverGesture { X = p.X, Y = p.Y, DwellMs = st.DwellMs ?? 300 }; }
-                case "scroll": { var p = At(); return new ScrollGesture { X = p.X, Y = p.Y, Dy = st.Dy ?? 0, Dx = st.Dx ?? 0, Modifiers = mods }; }
+                case "hover": { var p = At(); return new HoverGesture { X = p.X, Y = p.Y, DwellMs = st.DwellMs ?? 300, Target = target }; }
+                case "scroll": { var p = At(); return new ScrollGesture { X = p.X, Y = p.Y, Dy = st.Dy ?? 0, Dx = st.Dx ?? 0, Modifiers = mods, Target = target }; }
                 case "type":
                 {
                     var f = Focus();
-                    return new TypeGesture { Text = st.Text ?? throw new DaemonException(ErrorCodes.BadRequest, "needs text."), FocusX = f?.X, FocusY = f?.Y, AsKeys = st.AsKeys ?? false };
+                    return new TypeGesture { Text = st.Text ?? throw new DaemonException(ErrorCodes.BadRequest, "needs text."), FocusX = f?.X, FocusY = f?.Y, AsKeys = st.AsKeys ?? false, FocusTarget = focusTarget };
                 }
                 case "keys":
                 {
                     var f = Focus();
-                    return new KeysGesture { Combo = st.Combo ?? throw new DaemonException(ErrorCodes.BadRequest, "needs combo."), Repeat = st.Repeat ?? 1, FocusX = f?.X, FocusY = f?.Y };
+                    return new KeysGesture { Combo = st.Combo ?? throw new DaemonException(ErrorCodes.BadRequest, "needs combo."), Repeat = st.Repeat ?? 1, FocusX = f?.X, FocusY = f?.Y, FocusTarget = focusTarget };
                 }
                 case "wait":
                     return new WaitGesture { Ms = st.Ms ?? throw new DaemonException(ErrorCodes.BadRequest, "needs ms.") };

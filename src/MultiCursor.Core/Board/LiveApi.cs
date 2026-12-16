@@ -16,6 +16,8 @@ public sealed class LiveServices
     /// <summary>Renders a clip plan from the screen (Windows: GDI capture).</summary>
     public required Func<ClipPlan, string, int, ClipImage> Render { get; init; }
     public required Func<List<RectPx>> Monitors { get; init; }
+    /// <summary>Local sight (text reading, remembered images), when available.</summary>
+    public Sight.Finder? Finder { get; init; }
 }
 
 public static class LiveMethods
@@ -24,7 +26,9 @@ public static class LiveMethods
     public const string Post = "jobs.post";
     public const string List = "jobs.list";
     public const string Cancel = "jobs.cancel";
-    public static readonly IReadOnlySet<string> All = new HashSet<string> { Look, Post, List, Cancel };
+    public const string Remember = "sight.remember";
+    public const string Read = "sight.read";
+    public static readonly IReadOnlySet<string> All = new HashSet<string> { Look, Post, List, Cancel, Remember, Read };
 }
 
 public sealed class LookParams
@@ -81,6 +85,19 @@ public sealed class CancelParams
     public List<string> Ids { get; set; } = new();
 }
 
+public sealed class RememberParams
+{
+    public string Name { get; set; } = "";
+    /// <summary>[x, y, width, height] in screen pixels.</summary>
+    public int[] Region { get; set; } = Array.Empty<int>();
+}
+
+public sealed class ReadParams
+{
+    /// <summary>[x, y, width, height] in screen pixels; omitted = the primary monitor.</summary>
+    public int[]? Region { get; set; }
+}
+
 /// <summary>What one connection has already been shown, so each look reports only what is new.</summary>
 public sealed class LookState
 {
@@ -106,6 +123,23 @@ public static class LiveApi
                 return new { jobs = live.Board.List(), hands = live.Board.Hands, decider = live.Board.DeciderName };
             case LiveMethods.Cancel:
                 return new { cancelled = live.Board.Cancel(Read<CancelParams>().Ids) };
+            case LiveMethods.Remember:
+            {
+                var finder = live.Finder ?? throw new GestureException(ErrorCodes.Failed, "local sight is not running.");
+                var rp = Read<RememberParams>();
+                if (rp.Region is not { Length: 4 } r) throw new GestureException(ErrorCodes.BadRequest, "region is [x, y, width, height].");
+                var t = finder.Remember(rp.Name, new RectPx(r[0], r[1], r[2], r[3]));
+                return new { remembered = t.Name, width = t.Width, height = t.Height, images = finder.Templates() };
+            }
+            case LiveMethods.Read:
+            {
+                var finder = live.Finder ?? throw new GestureException(ErrorCodes.Failed, "local sight is not running.");
+                if (!finder.CanReadText) throw new GestureException(ErrorCodes.Failed, "this PC cannot read text on screen (no OCR language installed).");
+                var rp = Read<ReadParams>();
+                var region = rp.Region is { Length: 4 } r ? new RectPx(r[0], r[1], r[2], r[3]) : live.Monitors()[0];
+                var lines = await finder.ReadAsync(region, ct).ConfigureAwait(false);
+                return new { lines };
+            }
             case LiveMethods.Look:
                 return await Look(live, arbiter, Read<LookParams>(), look, ct).ConfigureAwait(false);
             default:

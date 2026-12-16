@@ -29,6 +29,8 @@ internal sealed class LivePipeline : IDisposable
     private LayaDecider? _laya;
 
     public PerceptionHub Hub { get; } = new(new ChangeTracker(cell: 8));
+    public MultiCursor.Sight.Finder Finder { get; }
+    private readonly string _sight = "";
     public BoardScheduler Board { get; }
     public LiveFolder Folder { get; }
     public LiveServices Services { get; }
@@ -56,11 +58,20 @@ internal sealed class LivePipeline : IDisposable
             foreach (var h in hands) arbiter.SetRoute(h, o.HandInput);
         }
         Log.Info(_direct is null ? $"Direct input unavailable: {directWhy} Hands use the shared cursor." : $"Direct input: {o.HandInput} for hands.");
+
+        // Local sight: text and remembered images, read on the PC (no brain turn).
+        var ocr = Sight.WindowsOcr.TryCreate(out var ocrWhy);
+        Finder = new MultiCursor.Sight.Finder(new Sight.GdiScreenReader(), ocr, Hub,
+            () => Daemon.ScreenCapture.Monitors().FirstOrDefault());
+        Hub.Finder = Finder;
+        arbiter.Finder = Finder;
+        _sight = ocr is null ? $"images only ({ocrWhy})" : ocrWhy;
+        Log.Info($"Local sight: {_sight}.");
         Board = new BoardScheduler(arbiter, Hub, hands, _decider, context: Context);
         Folder = new LiveFolder(o.Folder, Hub, Board, Summary);
         Services = new LiveServices
         {
-            Eyes = Hub, Board = Board, Folder = Folder, Render = ClipRenderer.Render,
+            Eyes = Hub, Board = Board, Folder = Folder, Render = ClipRenderer.Render, Finder = Finder,
             Monitors = () => Daemon.ScreenCapture.Monitors(),
         };
         Log.Info($"Live pipeline: {hands.Count} hands, {o.Fps} fps, folder {Folder.Root}.");
@@ -130,6 +141,7 @@ internal sealed class LivePipeline : IDisposable
         sb.AppendLine($"- decision model: {Board.DeciderName}");
         sb.AppendLine($"- hands: {string.Join(", ", Board.Hands)}; paused: {_arbiter.PauseReason ?? "no"}");
         sb.AppendLine($"- eyes: {_fps} frames/s, last grab took {_eyes.LastGrabMs:0} ms");
+        sb.AppendLine($"- local sight: {_sight}; remembered images: {string.Join(", ", Finder.Templates())}");
         sb.AppendLine($"- hands' input: {(_direct is null ? "shared cursor only (mchook.dll missing)" : string.Join(", ", Board.Hands.Select(h => $"{h}={_arbiter.RouteOf(h).ToString().ToLowerInvariant()}")))}");
         sb.AppendLine();
         sb.AppendLine("## Open jobs");

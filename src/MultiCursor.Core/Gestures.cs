@@ -56,6 +56,8 @@ public sealed class ClickGesture : Gesture
 {
     public int X { get; set; }
     public int Y { get; set; }
+    /// <summary>Click on text or a remembered image instead of X/Y; found on screen when the click runs.</summary>
+    public Sight.Target? Target { get; set; }
     public MouseButton Button { get; set; } = MouseButton.Left;
     /// <summary>1 = click, 2 = double click, 3 = triple click.</summary>
     public int Count { get; set; } = 1;
@@ -88,6 +90,9 @@ public sealed class DragGesture : Gesture
     public List<int[]> Path { get; set; } = new();
     public MouseButton Button { get; set; } = MouseButton.Left;
     public List<string>? Modifiers { get; set; }
+    /// <summary>Start / end the drag on text or a remembered image (replacing the path's first / last point).</summary>
+    public Sight.Target? From { get; set; }
+    public Sight.Target? To { get; set; }
     public override string Describe => $"drag {Button.ToString().ToLowerInvariant()} through {Path.Count} point(s)";
 }
 
@@ -95,6 +100,7 @@ public sealed class ScrollGesture : Gesture
 {
     public int X { get; set; }
     public int Y { get; set; }
+    public Sight.Target? Target { get; set; }
     /// <summary>Wheel notches: positive = away from the user (up).</summary>
     public int Dy { get; set; }
     /// <summary>Horizontal notches: positive = right.</summary>
@@ -108,6 +114,7 @@ public sealed class HoverGesture : Gesture
 {
     public int X { get; set; }
     public int Y { get; set; }
+    public Sight.Target? Target { get; set; }
     public int DwellMs { get; set; } = 500;
     public override string Describe => $"hover at ({X}, {Y}) for {DwellMs} ms";
 }
@@ -121,6 +128,8 @@ public sealed class TypeGesture : Gesture
     public string Text { get; set; } = "";
     public int? FocusX { get; set; }
     public int? FocusY { get; set; }
+    /// <summary>Click this text or image first, instead of focus_x/focus_y.</summary>
+    public Sight.Target? FocusTarget { get; set; }
     /// <summary>Send letters and digits as real key presses instead of Unicode characters (for keyboard shortcuts such as Revit's "WA").</summary>
     public bool AsKeys { get; set; }
     public override string Describe => $"type {Text.Length} character(s)" + (FocusX is null ? "" : $" into ({FocusX}, {FocusY})");
@@ -133,6 +142,7 @@ public sealed class KeysGesture : Gesture
     public int Repeat { get; set; } = 1;
     public int? FocusX { get; set; }
     public int? FocusY { get; set; }
+    public Sight.Target? FocusTarget { get; set; }
     public override string Describe => $"press {Combo}" + (Repeat > 1 ? $" x{Repeat}" : "");
 }
 

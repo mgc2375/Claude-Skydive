@@ -59,6 +59,18 @@ public sealed class Arbiter : IDisposable
     public Direct.DirectInput? Direct { get; set; }
     public InputRoute DefaultRoute { get; set; } = InputRoute.Real;
 
+    /// <summary>Local sight (text and image targets); null where it is not available.</summary>
+    public Sight.Finder? Finder
+    {
+        get => _finder;
+        set
+        {
+            _finder = value;
+            if (Direct is not null) Direct.Resolve = value is null ? null : (g, ct) => Sight.Targets.ResolveAsync(g, value, ct);
+        }
+    }
+    private Sight.Finder? _finder;
+
     public void SetRoute(int cursor, InputRoute route) { lock (_lock) _routes[cursor] = route; }
 
     public InputRoute RouteOf(int cursor) { lock (_lock) return _routes.TryGetValue(cursor, out var r) ? r : DefaultRoute; }
@@ -207,7 +219,12 @@ public sealed class Arbiter : IDisposable
             throw new GestureException(ErrorCodes.BadRequest, "wait is only a sequence step.");
         var r = route ?? RouteOf(cursor);
         if (r != InputRoute.Real && Direct is not null && gesture.UsesInput && MultiCursor.Direct.DirectInput.Handles(gesture))
+        {
+            if (Direct.Resolve is null && _finder is not null) Direct.Resolve = (g, c) => Sight.Targets.ResolveAsync(g, _finder, c);
             return RunDirectAsync(cursor, gesture, r, ct);
+        }
+        // A single gesture with targets is resolved before it queues; sequence steps as they run.
+        if (gesture is not SequenceGesture && Sight.Targets.Has(gesture)) return ResolveThenEnqueue(cursor, gesture, ct);
         if (gesture is SequenceGesture { Atomic: false } loose) return RunStepsAsync(cursor, loose, ct);
         return Enqueue(cursor, gesture, ct);
     }
@@ -294,6 +311,20 @@ public sealed class Arbiter : IDisposable
         _ => null,
     };
 
+    private async Task<GestureResult> ResolveThenEnqueue(int cursor, Gesture gesture, CancellationToken ct)
+    {
+        if (_finder is null) throw new GestureException(ErrorCodes.Failed, "this PC has no local sight, so text and image targets are not available.");
+        var concrete = await Sight.Targets.ResolveAsync(gesture, _finder, ct).ConfigureAwait(false);
+        return await Enqueue(cursor, concrete, ct).ConfigureAwait(false);
+    }
+
+    private Gesture ResolveNow(Gesture g)
+    {
+        if (!Sight.Targets.Has(g)) return g;
+        if (_finder is null) throw new GestureException(ErrorCodes.Failed, "this PC has no local sight, so text and image targets are not available.");
+        return Sight.Targets.ResolveAsync(g, _finder, CancellationToken.None).GetAwaiter().GetResult();
+    }
+
     private static string StepFailure(int index, Gesture step, string message) =>
         $"Step {index + 1} ({step.Describe}) failed: {message}" + (index > 0 ? $" Steps 1-{index} were done." : " Nothing was done.");
 
@@ -351,7 +382,7 @@ public sealed class Arbiter : IDisposable
             {
                 case MoveGesture m: Point(m.X, m.Y, "move"); break;
                 case ClickGesture c:
-                    Point(c.X, c.Y, "click");
+                    if (c.Target is null) Point(c.X, c.Y, "click");
                     if (c.Count is < 1 or > 3) throw new GestureException(ErrorCodes.BadRequest, "count must be 1, 2 or 3.");
                     Keys.ParseModifiers(c.Modifiers);
                     break;
@@ -361,7 +392,8 @@ public sealed class Arbiter : IDisposable
                     if (r.X is { } rx) Point(rx, r.Y!.Value, "release");
                     break;
                 case DragGesture d:
-                    if (d.Path.Count < 2) throw new GestureException(ErrorCodes.BadRequest, "a drag needs at least two points.");
+                    if (d.Path.Count + (d.From is not null && d.Path.Count == 0 ? 1 : 0) + (d.To is not null && d.Path.Count < 2 ? 1 : 0) < 2)
+                        throw new GestureException(ErrorCodes.BadRequest, "a drag needs at least two points (or from/to targets).");
                     if (d.Path.Count > 500) throw new GestureException(ErrorCodes.BadRequest, "a drag can have at most 500 points.");
                     foreach (var pt in d.Path)
                     {
@@ -371,13 +403,13 @@ public sealed class Arbiter : IDisposable
                     Keys.ParseModifiers(d.Modifiers);
                     break;
                 case ScrollGesture s:
-                    Point(s.X, s.Y, "scroll");
+                    if (s.Target is null) Point(s.X, s.Y, "scroll");
                     if (s.Dx == 0 && s.Dy == 0) throw new GestureException(ErrorCodes.BadRequest, "scroll by at least one notch.");
                     if (Math.Abs(s.Dx) > 50 || Math.Abs(s.Dy) > 50) throw new GestureException(ErrorCodes.BadRequest, "scroll at most 50 notches at a time.");
                     Keys.ParseModifiers(s.Modifiers);
                     break;
                 case HoverGesture h:
-                    Point(h.X, h.Y, "hover");
+                    if (h.Target is null) Point(h.X, h.Y, "hover");
                     if (h.DwellMs is < 0 or > 10_000) throw new GestureException(ErrorCodes.BadRequest, "dwell_ms must be 0-10000.");
                     break;
                 case TypeGesture t:
@@ -528,7 +560,7 @@ public sealed class Arbiter : IDisposable
                 try
                 {
                     if (i > 0) Sleep(_o.SettleMs);
-                    RunOne(c, seq.Steps[i]);
+                    RunOne(c, ResolveNow(seq.Steps[i]));
                 }
                 catch (GestureException ex) { throw new GestureException(ex.Code, StepFailure(i, seq.Steps[i], ex.Message)); }
                 catch (Exception ex) when (ex is not GestureException) { throw new GestureException(ErrorCodes.Internal, StepFailure(i, seq.Steps[i], ex.Message)); }
