@@ -244,4 +244,72 @@ public class ArbiterTests
             Assert.DoesNotContain("2:move 300,300", b.Events);
         }
     }
+
+    [Fact]
+    public async Task An_atomic_sequence_is_never_interleaved()
+    {
+        var (b, a) = Make();
+        b.EventDelayMs = 1;
+        using (a)
+        {
+            var c1 = a.Acquire("a");
+            var c2 = a.Acquire("b");
+            var seq = new SequenceGesture { Steps = { Click(1, 1), new TypeGesture { Text = "x" }, Click(2, 2), new WaitGesture { Ms = 5 }, Click(3, 3) } };
+            var t1 = a.RunAsync(c1.Id, seq);
+            var t2 = a.RunAsync(c2.Id, Click(500, 500));
+            await Task.WhenAll(t1, t2);
+            var events = b.Events.ToList();
+            var first = events.IndexOf("1:move 1,1");
+            var last = events.IndexOf("1:move 3,3");
+            var other = events.IndexOf("2:move 500,500");
+            Assert.True(other < first || other > last + 2, string.Join(" | ", events));
+        }
+    }
+
+    [Fact]
+    public async Task A_failing_step_says_which_steps_were_done()
+    {
+        var (b, a) = Make();
+        using (a)
+        {
+            var c = a.Acquire("a");
+            // Typing needs no pointer; the click after it lands off target, so it presses nothing.
+            b.MissBy = 4;
+            var ex = await Assert.ThrowsAsync<GestureException>(() => a.RunAsync(c.Id, new SequenceGesture { Steps = { new TypeGesture { Text = "ok" }, Click(9, 9) } }));
+            Assert.Contains("Step 2", ex.Message);
+            Assert.Contains("Steps 1-1 were done", ex.Message);
+            Assert.Contains("text ok", b.Events);
+        }
+    }
+
+    [Fact]
+    public async Task Sequences_refuse_waits_alone_nesting_and_held_buttons()
+    {
+        var (_, a) = Make();
+        using (a)
+        {
+            var c = a.Acquire("a");
+            await Assert.ThrowsAsync<GestureException>(() => a.RunAsync(c.Id, new WaitGesture { Ms = 10 }));
+            await Assert.ThrowsAsync<GestureException>(() => a.RunAsync(c.Id, new SequenceGesture { Steps = { new SequenceGesture { Steps = { Click(1, 1) } } } }));
+            await Assert.ThrowsAsync<GestureException>(() => a.RunAsync(c.Id, new SequenceGesture { Steps = { new PressGesture { X = 1, Y = 1 } } }));
+        }
+    }
+
+    [Fact]
+    public async Task Default_timings_keep_a_click_and_a_long_drag_fast()
+    {
+        // Sum the pauses the arbiter itself asks for: deterministic, unlike timing a shared CI machine.
+        var b = new FakeBackend();
+        using var a = new Arbiter(b);
+        var paused = 0;
+        a.SleepHook = ms => Interlocked.Add(ref paused, ms);
+        var c = a.Acquire("a");
+
+        await a.RunAsync(c.Id, Click(10, 10));
+        Assert.True(paused <= 30, $"a click pauses {paused} ms");
+
+        paused = 0;
+        await a.RunAsync(c.Id, new DragGesture { Path = { new[] { 0, 0 }, new[] { 1900, 1000 } } });
+        Assert.True(paused <= 120, $"a full-screen drag pauses {paused} ms");
+    }
 }

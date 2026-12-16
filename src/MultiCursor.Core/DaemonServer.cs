@@ -7,8 +7,11 @@ using System.Text.Json.Nodes;
 
 namespace MultiCursor;
 
+/// <summary>What to capture: a screen region, fitted inside max width/height, encoded as jpeg or png.</summary>
+public sealed record CaptureRequest(RectPx Region, int MaxWidth, int MaxHeight, string Format, int Quality);
+
 /// <summary>A captured image and how its pixels map to the screen.</summary>
-public sealed record Shot(byte[] Png, ScreenMapping Mapping);
+public sealed record Shot(byte[] Data, string MimeType, ScreenMapping Mapping);
 
 /// <summary>
 /// Serves clients on 127.0.0.1 with a per-run secret. One connection holds at most one cursor,
@@ -20,13 +23,13 @@ public sealed class DaemonServer : IDisposable
     private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
     private readonly CancellationTokenSource _cts = new();
     private readonly string _token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
-    private readonly Func<RectPx, int, int, Shot> _capture;
+    private readonly Func<CaptureRequest, Shot> _capture;
     private readonly Func<List<RectPx>> _monitors;
 
     private readonly Action<string> _info;
     private readonly Action<string> _error;
 
-    public DaemonServer(Arbiter arbiter, Func<RectPx, int, int, Shot> capture, Func<List<RectPx>> monitors,
+    public DaemonServer(Arbiter arbiter, Func<CaptureRequest, Shot> capture, Func<List<RectPx>> monitors,
         Action<string>? info = null, Action<string>? error = null)
     {
         _arbiter = arbiter;
@@ -34,6 +37,29 @@ public sealed class DaemonServer : IDisposable
         _monitors = monitors;
         _info = info ?? (_ => { });
         _error = error ?? (_ => { });
+    }
+
+    /// <summary>
+    /// Agents often look at the same screen at nearly the same moment. A capture asked for while an
+    /// identical one is running, or finished within this window, is shared instead of repeated.
+    /// </summary>
+    public static readonly TimeSpan ShareWindow = TimeSpan.FromMilliseconds(40);
+    private readonly object _captureLock = new();
+    private readonly Dictionary<CaptureRequest, (DateTime Started, Task<Shot> Shot)> _captures = new();
+
+    private Task<Shot> CaptureShared(CaptureRequest request)
+    {
+        lock (_captureLock)
+        {
+            var now = DateTime.UtcNow;
+            if (_captures.TryGetValue(request, out var entry) && (!entry.Shot.IsCompleted || now - entry.Started < ShareWindow))
+                return entry.Shot;
+            foreach (var stale in _captures.Where(kv => kv.Value.Shot.IsCompleted && now - kv.Value.Started >= ShareWindow).Select(kv => kv.Key).ToList())
+                _captures.Remove(stale);
+            var task = Task.Run(() => _capture(request));
+            _captures[request] = (now, task);
+            return task;
+        }
     }
 
     public int Port => ((IPEndPoint)_listener.LocalEndpoint).Port;
@@ -170,10 +196,19 @@ public sealed class DaemonServer : IDisposable
                         throw new GestureException(ErrorCodes.BadRequest, $"monitor {index} does not exist; there are {monitors.Count}.");
                     region = monitors[index];
                 }
-                var shot = await Task.Run(() => _capture(region, Math.Clamp(p.MaxWidth, 64, 4096), Math.Clamp(p.MaxHeight, 64, 4096)));
+                var format = p.Format?.ToLowerInvariant() switch
+                {
+                    null or "" or "jpeg" or "jpg" => "jpeg",
+                    "png" => "png",
+                    _ => throw new GestureException(ErrorCodes.BadRequest, "format is jpeg or png."),
+                };
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                var shot = await CaptureShared(new CaptureRequest(region, Math.Clamp(p.MaxWidth, 64, 4096), Math.Clamp(p.MaxHeight, 64, 4096),
+                    format, format == "png" ? 0 : Math.Clamp(p.Quality, 50, 100)));
                 return (Response.Success(r.Id, new ScreenshotResult
                 {
-                    PngBase64 = Convert.ToBase64String(shot.Png), Mapping = shot.Mapping, Monitors = monitors,
+                    ImageBase64 = Convert.ToBase64String(shot.Data), MimeType = shot.MimeType, CaptureMs = sw.ElapsedMilliseconds,
+                    Mapping = shot.Mapping, Monitors = monitors,
                     Cursors = _arbiter.List().ToList(), Paused = _arbiter.PauseReason,
                 }), cursor);
             }

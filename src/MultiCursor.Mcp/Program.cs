@@ -32,9 +32,14 @@ internal static class ServerText
 
         How to work:
         1. cursor_screenshot first. All coordinates are pixel positions in your latest screenshot.
-        2. Act with cursor_click / cursor_drag / cursor_type / cursor_keys. Each action runs as one uninterrupted unit:
-           other agents' clicks never land in the middle of yours. Use screenshot_after: true to see the result.
+        2. Act. Each action runs as one uninterrupted unit: other agents' clicks never land in the middle of yours.
         3. Look before and after every action that matters. Other agents change the screen between your screenshots.
+
+        For speed (every tool call costs a round trip):
+        - When you know the next several steps, do them in ONE cursor_sequence call (click, type, keys, wait, drag...),
+          which also returns a screenshot at the end.
+        - Otherwise pass screenshot_after: true instead of calling cursor_screenshot separately.
+        - Use cursor_zoom only when you cannot read something; screenshots are JPEG unless you ask for png.
 
         Rules of the shared desktop:
         - The keyboard and the focused window are shared. Always give focus_x/focus_y to cursor_type and cursor_keys

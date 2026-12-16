@@ -4,7 +4,7 @@ Several independent mouse cursors on one Windows desktop, so several Claude agen
 live at the same time. Each one sees the screen, moves its own cursor and clicks, drags and types.
 
 > **Status: v0.1, not yet run on Windows.** The scheduler, server and agent tools are tested off
-> Windows with a fake input backend (34 tests). The driver is compiled in CI. The daemon, overlay
+> Windows with a fake input backend (41 tests). The driver is compiled in CI. The daemon, overlay
 > and driver have not been run on a real machine yet. Test on a machine you can reboot.
 
 ## How it works
@@ -31,6 +31,7 @@ live at the same time. Each one sees the screen, moves its own cursor and clicks
   * `cursor_screenshot` and `cursor_zoom`
   * `cursor_move`, `cursor_click`, `cursor_drag`, `cursor_press` / `cursor_release`, `cursor_scroll`, `cursor_hover`
   * `cursor_type`, `cursor_keys`
+  * `cursor_sequence`: many steps in one call
   * `cursor_status`
 
   Agents give coordinates as positions in their latest screenshot, and they are mapped to exact screen pixels.
@@ -42,6 +43,23 @@ live at the same time. Each one sees the screen, moves its own cursor and clicks
 * **Ctrl+Alt+Shift+P** pauses or resumes all agents.
 * **Ctrl+Alt+Shift+X** is the emergency stop: drops every queued action, releases every held button and pauses.
 * The tray menu has the same controls.
+
+## Speed
+
+Most of an agent's time goes on model round trips, not input. So:
+* **`cursor_sequence`** runs a list of steps in one call and returns a screenshot at the end. The steps can be click, double click, drag, type, keys, scroll, hover, move or wait. "Click field, type, tab, type, enter" is one round trip instead of six. By default the whole list runs with no other agent's input in between; `atomic: false` lets other agents take turns between steps.
+* Every action takes `screenshot_after`, which saves a separate screenshot call.
+
+Input timing:
+* 1 ms Windows timer resolution while the daemon runs. By default Windows rounds short sleeps up to about 15.6 ms.
+* A click is a 12 ms hold plus 15 ms settle.
+* Drags send at most 24 intermediate moves per segment, 3 ms apart.
+* The driver backend spins for the pointer's arrival instead of sleeping.
+
+Screenshots:
+* One GDI StretchBlt straight to the final size, then one encode.
+* JPEG quality 90 by default, which is several times faster to encode and send than PNG. `format: png` is lossless when tiny text matters; `cursor_zoom` always uses PNG.
+* Identical captures asked for within 40 ms are shared between agents.
 
 ## Install
 

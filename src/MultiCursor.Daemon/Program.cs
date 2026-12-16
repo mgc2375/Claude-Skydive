@@ -28,6 +28,9 @@ internal static class Program
         var cursors = int.TryParse(Arg("--cursors", "8"), out var n) ? Math.Clamp(n, 1, 16) : 8;
         var hideMarkers = args.Contains("--hide-markers-in-screenshots");
 
+        // Windows rounds sleeps up to its timer tick (often 15.6 ms). 1 ms resolution while the daemon
+        // runs makes every short pause (click hold, drag step, settle) take what it says.
+        TimeBeginPeriod(1);
         Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
@@ -58,6 +61,13 @@ internal static class Program
         Application.Run(context);
         Log.Info("Exiting.");
         driver?.Dispose();
+        TimeEndPeriod(1);
         return 0;
     }
+
+    [System.Runtime.InteropServices.DllImport("winmm.dll", EntryPoint = "timeBeginPeriod")]
+    private static extern uint TimeBeginPeriod(uint ms);
+
+    [System.Runtime.InteropServices.DllImport("winmm.dll", EntryPoint = "timeEndPeriod")]
+    private static extern uint TimeEndPeriod(uint ms);
 }

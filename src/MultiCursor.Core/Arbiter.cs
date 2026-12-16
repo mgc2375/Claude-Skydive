@@ -2,12 +2,16 @@ namespace MultiCursor;
 
 public sealed record ArbiterOptions
 {
-    public int ClickHoldMs { get; init; } = 40;
-    public int MultiClickGapMs { get; init; } = 70;
-    public int DragStepPx { get; init; } = 12;
-    public int DragStepMs { get; init; } = 8;
+    /// <summary>How long a click holds the button. Long enough for every app to see a press, short enough not to read as a hold.</summary>
+    public int ClickHoldMs { get; init; } = 12;
+    /// <summary>Gap between the clicks of a double click (well inside Windows' double-click time).</summary>
+    public int MultiClickGapMs { get; init; } = 30;
+    /// <summary>Intermediate pointer moves during a drag: every DragStepPx, at most DragMaxSteps per segment.</summary>
+    public int DragStepPx { get; init; } = 32;
+    public int DragMaxSteps { get; init; } = 24;
+    public int DragStepMs { get; init; } = 3;
     /// <summary>Pause after every gesture so the application can react before the next cursor acts.</summary>
-    public int SettleMs { get; init; } = 60;
+    public int SettleMs { get; init; } = 15;
     /// <summary>How far the real pointer may be from where it was sent before a gesture is refused.</summary>
     public int PointerTolerancePx { get; init; } = 1;
     /// <summary>How long a gesture may wait for its turn.</summary>
@@ -178,6 +182,41 @@ public sealed class Arbiter : IDisposable
     public Task<GestureResult> RunAsync(int cursor, Gesture gesture, CancellationToken ct = default)
     {
         Validate(gesture);
+        if (gesture is WaitGesture)
+            throw new GestureException(ErrorCodes.BadRequest, "wait is only a sequence step.");
+        if (gesture is SequenceGesture { Atomic: false } loose) return RunStepsAsync(cursor, loose, ct);
+        return Enqueue(cursor, gesture, ct);
+    }
+
+    /// <summary>A non-atomic sequence: each step queues separately, so other cursors can act in between.</summary>
+    private async Task<GestureResult> RunStepsAsync(int cursor, SequenceGesture seq, CancellationToken ct)
+    {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        long waited = 0;
+        GestureResult? last = null;
+        for (var i = 0; i < seq.Steps.Count; i++)
+        {
+            var step = seq.Steps[i];
+            try
+            {
+                if (step is WaitGesture w) { await Task.Delay(w.Ms, ct); continue; }
+                last = await Enqueue(cursor, step, ct);
+                waited += last.WaitedMs;
+            }
+            catch (GestureException ex)
+            {
+                throw new GestureException(ex.Code, StepFailure(i, step, ex.Message));
+            }
+        }
+        var c = Get(cursor) ?? throw new GestureException(ErrorCodes.NoCursor, "The cursor was released.");
+        return new GestureResult(cursor, seq.Describe, c.Position, c.Held, waited, sw.ElapsedMilliseconds);
+    }
+
+    private static string StepFailure(int index, Gesture step, string message) =>
+        $"Step {index + 1} ({step.Describe}) failed: {message}" + (index > 0 ? $" Steps 1-{index} were done." : " Nothing was done.");
+
+    private Task<GestureResult> Enqueue(int cursor, Gesture gesture, CancellationToken ct)
+    {
         WorkItem item;
         lock (_lock)
         {
@@ -271,6 +310,23 @@ public sealed class Arbiter : IDisposable
                     if (k.Repeat is < 1 or > 50) throw new GestureException(ErrorCodes.BadRequest, "repeat must be 1-50.");
                     if ((k.FocusX is null) != (k.FocusY is null)) throw new GestureException(ErrorCodes.BadRequest, "give both focus_x and focus_y, or neither.");
                     if (k.FocusX is { } kx) Point(kx, k.FocusY!.Value, "focus");
+                    break;
+                case SequenceGesture seq:
+                    if (seq.Steps.Count is 0 or > 100) throw new GestureException(ErrorCodes.BadRequest, "a sequence has 1-100 steps.");
+                    for (var i = 0; i < seq.Steps.Count; i++)
+                    {
+                        var step = seq.Steps[i];
+                        if (step is SequenceGesture or PressGesture or ReleaseGesture or null)
+                            throw new GestureException(ErrorCodes.BadRequest,
+                                $"step {i + 1}: sequences cannot contain {(step is null ? "nothing" : step.GetType().Name)} (use a drag instead of press/release).");
+                        try { Validate(step); }
+                        catch (GestureException ex) { throw new GestureException(ex.Code, $"step {i + 1}: {ex.Message}"); }
+                    }
+                    if (seq.Steps.OfType<WaitGesture>().Sum(w => w.Ms) > 10_000)
+                        throw new GestureException(ErrorCodes.BadRequest, "a sequence may wait at most 10000 ms in total.");
+                    break;
+                case WaitGesture w:
+                    if (w.Ms is < 0 or > 5_000) throw new GestureException(ErrorCodes.BadRequest, "a wait is 0-5000 ms.");
                     break;
                 default:
                     throw new GestureException(ErrorCodes.BadRequest, $"unknown gesture {g.GetType().Name}.");
@@ -383,6 +439,26 @@ public sealed class Arbiter : IDisposable
         }
 
         var g = item.Gesture!;
+        if (g is SequenceGesture seq)
+        {
+            for (var i = 0; i < seq.Steps.Count; i++)
+            {
+                try
+                {
+                    if (i > 0) Sleep(_o.SettleMs);
+                    RunOne(c, seq.Steps[i]);
+                }
+                catch (GestureException ex) { throw new GestureException(ex.Code, StepFailure(i, seq.Steps[i], ex.Message)); }
+                catch (Exception ex) when (ex is not GestureException) { throw new GestureException(ErrorCodes.Internal, StepFailure(i, seq.Steps[i], ex.Message)); }
+            }
+        }
+        else RunOne(c, g);
+        lock (_lock) { if (_grabHolder == c.Id) _grabActivity = DateTime.UtcNow; }
+        return new GestureResult(c.Id, g.Describe, c.Position, c.Held, waited, 0);
+    }
+
+    private void RunOne(CursorState c, Gesture g)
+    {
         switch (g)
         {
             case ClickGesture click: Click(c, click); break;
@@ -400,6 +476,12 @@ public sealed class Arbiter : IDisposable
                 MoveVerified(c, new PointPx(hover.X, hover.Y));
                 Sleep(hover.DwellMs);
                 break;
+            case MoveGesture move:
+                c.Position = new PointPx(move.X, move.Y);
+                break;
+            case WaitGesture wait:
+                Sleep(wait.Ms);
+                break;
             case TypeGesture type:
                 if (type.FocusX is { } fx) ClickOnce(c, new PointPx(fx, type.FocusY!.Value), MouseButton.Left);
                 if (type.AsKeys) TypeAsKeys(type.Text);
@@ -410,9 +492,9 @@ public sealed class Arbiter : IDisposable
                 var combo = Keys.Parse(keys.Combo);
                 for (var i = 0; i < keys.Repeat; i++) PressCombo(combo);
                 break;
+            default:
+                throw new GestureException(ErrorCodes.BadRequest, $"{g.Describe} cannot run here.");
         }
-        lock (_lock) { if (_grabHolder == c.Id) _grabActivity = DateTime.UtcNow; }
-        return new GestureResult(c.Id, g.Describe, c.Position, c.Held, waited, 0);
     }
 
     // ------------------------------------------------------------------ primitives
@@ -507,7 +589,7 @@ public sealed class Arbiter : IDisposable
                 {
                     var from = points[i - 1];
                     var to = points[i];
-                    var steps = Math.Max(1, from.DistanceTo(to) / Math.Max(1, _o.DragStepPx));
+                    var steps = Math.Clamp(from.DistanceTo(to) / Math.Max(1, _o.DragStepPx), 1, Math.Max(1, _o.DragMaxSteps));
                     for (var s = 1; s <= steps; s++)
                     {
                         var p = new PointPx(from.X + (to.X - from.X) * s / steps, from.Y + (to.Y - from.Y) * s / steps);
@@ -587,9 +669,12 @@ public sealed class Arbiter : IDisposable
         }
     }
 
-    private static void Sleep(int ms)
+    /// <summary>Every deliberate pause goes through here; tests can observe them instead of timing wall clocks.</summary>
+    internal Action<int> SleepHook { get; set; } = Thread.Sleep;
+
+    private void Sleep(int ms)
     {
-        if (ms > 0) Thread.Sleep(ms);
+        if (ms > 0) SleepHook(ms);
     }
 
     // ------------------------------------------------------------------ plumbing

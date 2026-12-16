@@ -19,8 +19,13 @@ public static class CursorTools
                  "Other agents' cursors appear as coloured arrows with their names; yours is named in the reply.")]
     public static Task<CallToolResult> Screenshot(CursorSession s,
         [Description("0 = primary monitor (default), 1.. = others.")] int? monitor = null,
+        [Description("jpeg (default, fastest) or png (lossless; use only if small text is unreadable). Applies to later screenshots too.")] string? format = null,
         CancellationToken ct = default) =>
-        Guard(s, () => TakeScreenshot(s, monitor ?? s.Monitor ?? 0, null, ct));
+        Guard(s, () =>
+        {
+            if (format is not null) s.Format = format;
+            return TakeScreenshot(s, monitor ?? s.Monitor ?? 0, null, ct);
+        });
 
     [McpServerTool(Name = "cursor_zoom", ReadOnly = true)]
     [Description("A close-up of part of the latest screenshot, at up to full screen resolution, for reading small text or " +
@@ -36,8 +41,9 @@ public static class CursorTools
             var tl = s.ToScreen(x, y);
             var br = s.ToScreen(Math.Min(x + width, s.Mapping!.ImageWidth - 1), Math.Min(y + height, s.Mapping.ImageHeight - 1));
             var region = new[] { tl.X, tl.Y, Math.Max(1, br.X - tl.X), Math.Max(1, br.Y - tl.Y) };
-            var shot = await s.Daemon.CallAsync<ScreenshotResult>(Methods.Screenshot, new ScreenshotParams { Region = region, MaxWidth = 1280, MaxHeight = 800 }, ct);
-            return Result(Convert.FromBase64String(shot.PngBase64),
+            var shot = await s.Daemon.CallAsync<ScreenshotResult>(Methods.Screenshot,
+                new ScreenshotParams { Region = region, MaxWidth = 1280, MaxHeight = 800, Format = "png" }, ct);
+            return Result(Convert.FromBase64String(shot.ImageBase64), shot.MimeType,
                 $"Close-up of screenshot area ({x:0}, {y:0}) {width:0} x {height:0}, at {1 / shot.Mapping.Scale:0.##}x screen resolution. " +
                 "Coordinates for actions still refer to the full screenshot.");
         });
@@ -157,6 +163,104 @@ public static class CursorTools
             return new KeysGesture { Combo = combo, Repeat = repeat, FocusX = f?.X, FocusY = f?.Y };
         }, screenshot_after, ct);
 
+    [McpServerTool(Name = "cursor_sequence")]
+    [Description("FASTEST way to do several things: run a list of steps in one call instead of one tool call each " +
+                 "(e.g. click a field, type, press tab, type, press enter, then screenshot). Coordinates are in your latest screenshot. " +
+                 "atomic (default true) runs the whole list without any other agent's input in between, but makes them wait until it ends: " +
+                 "keep atomic sequences short (seconds). If a step fails, the steps after it are not run and the reply says which were done.")]
+    public static Task<CallToolResult> Sequence(CursorSession s,
+        [Description("Steps, each {action, ...}. action: click (x, y, button?, count?, modifiers?), double_click (x, y), " +
+                     "right_click (x, y), drag (path [[x,y],...], button?, modifiers?), move (x, y), hover (x, y, dwell_ms?), " +
+                     "scroll (x, y, dy?, dx?, modifiers?), type (text, focus_x?, focus_y?, as_keys?), keys (combo, repeat?, focus_x?, focus_y?), " +
+                     "wait (ms). 1-100 steps.")] SequenceStep[] steps,
+        [Description("true (default): nothing interleaves; false: each step takes its turn with other agents.")] bool atomic = true,
+        [Description(After)] bool screenshot_after = true,
+        CancellationToken ct = default) =>
+        Act(s, () => new SequenceGesture { Atomic = atomic, Steps = steps.Select((st, i) => BuildStep(s, st, i)).ToList() }, screenshot_after, ct);
+
+    public sealed class SequenceStep
+    {
+        public string Action { get; set; } = "";
+        public double? X { get; set; }
+        public double? Y { get; set; }
+        public string? Button { get; set; }
+        public int? Count { get; set; }
+        public string[]? Modifiers { get; set; }
+        public double[][]? Path { get; set; }
+        public string? Text { get; set; }
+        public double? FocusX { get; set; }
+        public double? FocusY { get; set; }
+        public bool? AsKeys { get; set; }
+        public string? Combo { get; set; }
+        public int? Repeat { get; set; }
+        public int? Dy { get; set; }
+        public int? Dx { get; set; }
+        public int? DwellMs { get; set; }
+        public int? Ms { get; set; }
+    }
+
+    private static Gesture BuildStep(CursorSession s, SequenceStep st, int index)
+    {
+        try
+        {
+            PointPx At()
+            {
+                if (st.X is null || st.Y is null) throw new DaemonException(ErrorCodes.BadRequest, "needs x and y.");
+                return s.ToScreen(st.X.Value, st.Y.Value);
+            }
+            PointPx? Focus()
+            {
+                if ((st.FocusX is null) != (st.FocusY is null)) throw new DaemonException(ErrorCodes.BadRequest, "give both focus_x and focus_y, or neither.");
+                return st.FocusX is null ? null : s.ToScreen(st.FocusX.Value, st.FocusY!.Value);
+            }
+            var mods = st.Modifiers?.ToList();
+            switch (st.Action.Trim().ToLowerInvariant())
+            {
+                case "click":
+                case "double_click":
+                case "right_click":
+                {
+                    var p = At();
+                    var count = st.Action.StartsWith("double", StringComparison.OrdinalIgnoreCase) ? 2 : st.Count ?? 1;
+                    var button = st.Action.StartsWith("right", StringComparison.OrdinalIgnoreCase) ? MouseButton.Right : ParseButton(st.Button ?? "left");
+                    return new ClickGesture { X = p.X, Y = p.Y, Button = button, Count = count, Modifiers = mods };
+                }
+                case "drag":
+                    if (st.Path is null) throw new DaemonException(ErrorCodes.BadRequest, "needs path.");
+                    return new DragGesture
+                    {
+                        Path = st.Path.Select(pt => pt.Length == 2
+                            ? new[] { s.ToScreen(pt[0], pt[1]).X, s.ToScreen(pt[0], pt[1]).Y }
+                            : throw new DaemonException(ErrorCodes.BadRequest, "each point is [x, y].")).ToList(),
+                        Button = ParseButton(st.Button ?? "left"),
+                        Modifiers = mods,
+                    };
+                case "move": { var p = At(); return new MoveGesture { X = p.X, Y = p.Y }; }
+                case "hover": { var p = At(); return new HoverGesture { X = p.X, Y = p.Y, DwellMs = st.DwellMs ?? 300 }; }
+                case "scroll": { var p = At(); return new ScrollGesture { X = p.X, Y = p.Y, Dy = st.Dy ?? 0, Dx = st.Dx ?? 0, Modifiers = mods }; }
+                case "type":
+                {
+                    var f = Focus();
+                    return new TypeGesture { Text = st.Text ?? throw new DaemonException(ErrorCodes.BadRequest, "needs text."), FocusX = f?.X, FocusY = f?.Y, AsKeys = st.AsKeys ?? false };
+                }
+                case "keys":
+                {
+                    var f = Focus();
+                    return new KeysGesture { Combo = st.Combo ?? throw new DaemonException(ErrorCodes.BadRequest, "needs combo."), Repeat = st.Repeat ?? 1, FocusX = f?.X, FocusY = f?.Y };
+                }
+                case "wait":
+                    return new WaitGesture { Ms = st.Ms ?? throw new DaemonException(ErrorCodes.BadRequest, "needs ms.") };
+                default:
+                    throw new DaemonException(ErrorCodes.BadRequest,
+                        $"'{st.Action}' is not an action (click, double_click, right_click, drag, move, hover, scroll, type, keys, wait).");
+            }
+        }
+        catch (DaemonException ex)
+        {
+            throw new DaemonException(ex.Code, $"Step {index + 1} ({st.Action}): {ex.Message} Nothing was done.");
+        }
+    }
+
     [McpServerTool(Name = "cursor_status", ReadOnly = true)]
     [Description("Your cursor, the other agents' cursors (positions in your screenshot's coordinates), whether agents are paused, and the input backend.")]
     public static Task<CallToolResult> Status(CursorSession s, CancellationToken ct = default) =>
@@ -195,7 +299,7 @@ public static class CursorTools
 
     private static async Task<CallToolResult> TakeScreenshot(CursorSession s, int monitor, string? prefix, CancellationToken ct)
     {
-        var shot = await s.Daemon.CallAsync<ScreenshotResult>(Methods.Screenshot, new ScreenshotParams { Monitor = monitor }, ct);
+        var shot = await s.Daemon.CallAsync<ScreenshotResult>(Methods.Screenshot, new ScreenshotParams { Monitor = monitor, Format = s.Format }, ct);
         s.Mapping = shot.Mapping;
         s.Monitor = monitor;
         var sb = new StringBuilder();
@@ -205,7 +309,7 @@ public static class CursorTools
                       $"(1 px = {m.Scale:0.###} screen px). Give coordinates in this image.");
         if (shot.Paused is not null) sb.AppendLine($"PAUSED: {shot.Paused}.");
         AppendCursors(sb, s, shot.Cursors);
-        return Result(Convert.FromBase64String(shot.PngBase64), sb.ToString());
+        return Result(Convert.FromBase64String(shot.ImageBase64), shot.MimeType, sb.ToString());
     }
 
     private static void AppendCursors(StringBuilder sb, CursorSession s, List<CursorInfo> cursors)
@@ -252,9 +356,9 @@ public static class CursorTools
         catch (DaemonUnavailableException ex) { return Error(ex.Message); }
     }
 
-    private static CallToolResult Result(byte[] png, string text) => new()
+    private static CallToolResult Result(byte[] image, string mimeType, string text) => new()
     {
-        Content = new List<ContentBlock> { ImageContentBlock.FromBytes(png, "image/png"), new TextContentBlock { Text = text } },
+        Content = new List<ContentBlock> { ImageContentBlock.FromBytes(image, mimeType), new TextContentBlock { Text = text } },
     };
 
     private static CallToolResult Text(string text) => new() { Content = new List<ContentBlock> { new TextContentBlock { Text = text } } };

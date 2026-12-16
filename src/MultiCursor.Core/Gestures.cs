@@ -34,6 +34,8 @@ public static class ButtonsExt
 [JsonDerivedType(typeof(HoverGesture), "hover")]
 [JsonDerivedType(typeof(TypeGesture), "type")]
 [JsonDerivedType(typeof(KeysGesture), "keys")]
+[JsonDerivedType(typeof(WaitGesture), "wait")]
+[JsonDerivedType(typeof(SequenceGesture), "sequence")]
 public abstract class Gesture
 {
     /// <summary>False for gestures that only move the cursor's own on-screen marker.</summary>
@@ -132,4 +134,23 @@ public sealed class KeysGesture : Gesture
     public int? FocusX { get; set; }
     public int? FocusY { get; set; }
     public override string Describe => $"press {Combo}" + (Repeat > 1 ? $" x{Repeat}" : "");
+}
+
+/// <summary>Pause inside a sequence (let a dialog open, a view regenerate). Only valid as a sequence step.</summary>
+public sealed class WaitGesture : Gesture
+{
+    public int Ms { get; set; }
+    public override string Describe => $"wait {Ms} ms";
+}
+
+/// <summary>
+/// Several steps in one request, to save round trips. Atomic (default): the whole sequence runs as one
+/// uninterrupted unit, which is fastest for this cursor but makes other cursors wait until it ends.
+/// Not atomic: each step takes its turn like a separate request.
+/// </summary>
+public sealed class SequenceGesture : Gesture
+{
+    public List<Gesture> Steps { get; set; } = new();
+    public bool Atomic { get; set; } = true;
+    public override string Describe => $"{(Atomic ? "atomic " : "")}sequence of {Steps.Count} step(s)";
 }

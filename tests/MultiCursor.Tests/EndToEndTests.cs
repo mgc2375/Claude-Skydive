@@ -16,13 +16,19 @@ public sealed class EndToEndTests : IDisposable
     private readonly Arbiter _arbiter;
     private readonly DaemonServer _server;
     private static readonly RectPx Screen = new(0, 0, 3840, 2160);
+    private int _captures;
 
     public EndToEndTests()
     {
         Environment.SetEnvironmentVariable("MULTI_CURSOR_DIR", _dir);
         _arbiter = new Arbiter(_backend, new ArbiterOptions { ClickHoldMs = 0, SettleMs = 0, MultiClickGapMs = 0, DragStepMs = 0 });
         _server = new DaemonServer(_arbiter,
-            (region, w, h) => new Shot(new byte[] { 0x89, 0x50, 0x4E, 0x47 }, ScreenMapping.Fit(region, w, h)),
+            req =>
+            {
+                Interlocked.Increment(ref _captures);
+                Thread.Sleep(20);
+                return new Shot(new byte[] { 0xFF, 0xD8, 0xFF }, "image/jpeg", ScreenMapping.Fit(req.Region, req.MaxWidth, req.MaxHeight));
+            },
             () => new List<RectPx> { Screen });
         _server.Start();
     }
@@ -122,6 +128,55 @@ public sealed class EndToEndTests : IDisposable
         var r = await CursorTools.Screenshot(a);
         Assert.True(r.IsError);
         Assert.Contains("not running", TextOf(r));
+    }
+
+    [Fact]
+    public async Task A_sequence_runs_many_steps_in_one_call_in_screenshot_coordinates()
+    {
+        var a = Agent("alpha");
+        await CursorTools.Screenshot(a);
+        var r = await CursorTools.Sequence(a, new[]
+        {
+            new CursorTools.SequenceStep { Action = "click", X = 10, Y = 20 },
+            new CursorTools.SequenceStep { Action = "type", Text = "FD30S" },
+            new CursorTools.SequenceStep { Action = "keys", Combo = "tab" },
+            new CursorTools.SequenceStep { Action = "double_click", X = 100, Y = 50 },
+            new CursorTools.SequenceStep { Action = "wait", Ms = 1 },
+            new CursorTools.SequenceStep { Action = "keys", Combo = "enter" },
+        });
+        Assert.NotEqual(true, r.IsError);
+        Assert.Contains(r.Content, c => c is ImageContentBlock);
+        Assert.Equal(new[]
+        {
+            "1:move 31,61", "1:down Left", "1:up Left", "text FD30S", "key down 09", "key up 09",
+            "1:move 301,151", "1:down Left", "1:up Left", "1:down Left", "1:up Left", "key down 0D", "key up 0D",
+        }, _backend.Events);
+    }
+
+    [Fact]
+    public async Task A_bad_step_stops_the_sequence_before_anything_runs()
+    {
+        var a = Agent("alpha");
+        await CursorTools.Screenshot(a);
+        var r = await CursorTools.Sequence(a, new[]
+        {
+            new CursorTools.SequenceStep { Action = "click", X = 10, Y = 20 },
+            new CursorTools.SequenceStep { Action = "teleport", X = 1, Y = 1 },
+        });
+        Assert.True(r.IsError);
+        Assert.Contains("Step 2", TextOf(r));
+        Assert.Empty(_backend.Events);
+    }
+
+    [Fact]
+    public async Task Agents_looking_at_the_same_moment_share_one_capture()
+    {
+        var agents = Enumerable.Range(0, 3).Select(i => Agent($"agent {i}")).ToList();
+        await Task.WhenAll(agents.Select(a => CursorTools.Screenshot(a)));
+        Assert.Equal(1, _captures);
+        await Task.Delay(DaemonServer.ShareWindow + TimeSpan.FromMilliseconds(30));
+        await CursorTools.Screenshot(agents[0]);
+        Assert.Equal(2, _captures);
     }
 
     public void Dispose()

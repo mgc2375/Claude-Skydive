@@ -11,6 +11,8 @@ public sealed class CursorSession
     public DaemonClient Daemon { get; }
     public ScreenMapping? Mapping { get; set; }
     public int? Monitor { get; set; }
+    /// <summary>Screenshot encoding: jpeg (fast, default) or png.</summary>
+    public string Format { get; set; } = "jpeg";
 
     public PointPx ToScreen(double x, double y)
     {
