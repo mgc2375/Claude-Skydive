@@ -99,11 +99,17 @@ public sealed class ScreenshotParams
     public int[]? Region { get; set; }
     public int MaxWidth { get; set; } = 1280;
     public int MaxHeight { get; set; } = 800;
+    /// <summary>"jpeg" (default: several times faster to encode and send) or "png" (lossless, for reading tiny text).</summary>
+    public string Format { get; set; } = "jpeg";
+    /// <summary>JPEG quality, 50-100.</summary>
+    public int Quality { get; set; } = 90;
 }
 
 public sealed class ScreenshotResult
 {
-    public string PngBase64 { get; set; } = "";
+    public string ImageBase64 { get; set; } = "";
+    public string MimeType { get; set; } = "image/jpeg";
+    public long CaptureMs { get; set; }
     public ScreenMapping Mapping { get; set; } = null!;
     public List<RectPx> Monitors { get; set; } = new();
     public List<CursorInfo> Cursors { get; set; } = new();

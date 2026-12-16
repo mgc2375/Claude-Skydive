@@ -114,14 +114,19 @@ internal sealed class DriverBackend : IInputBackend, IDisposable
             throw new InvalidOperationException($"The driver refused a report (error {Marshal.GetLastPInvokeError()}).");
     }
 
-    /// <summary>Reports travel through the HID stack asynchronously: wait until the pointer arrives.</summary>
-    private static bool WaitFor(PointPx target, int tolerance, int timeoutMs = 150)
+    /// <summary>
+    /// Reports travel through the HID stack asynchronously: wait until the pointer arrives. Spins
+    /// briefly first (arrival usually takes well under a millisecond), then yields in 1 ms steps.
+    /// </summary>
+    private static bool WaitFor(PointPx target, int tolerance, int timeoutMs = 100)
     {
         var sw = Stopwatch.StartNew();
+        var spin = new SpinWait();
         while (sw.ElapsedMilliseconds < timeoutMs)
         {
             if (User32.CursorPos().DistanceTo(target) <= tolerance) return true;
-            Thread.Sleep(2);
+            if (sw.ElapsedTicks < Stopwatch.Frequency / 1000) spin.SpinOnce(sleep1Threshold: -1);
+            else Thread.Sleep(1);
         }
         return false;
     }
@@ -131,12 +136,9 @@ internal sealed class DriverBackend : IInputBackend, IDisposable
         _held.TryGetValue(cursor, out var held);
         Submit(cursor - 1, to, held);
         _last[cursor] = to;
-        if (!WaitFor(to, 0))
-        {
-            // Rounding across 0..32767 can land a pixel off: put it exactly where asked. The
-            // event already came from this cursor's device; this only corrects the last pixel.
-            if (User32.CursorPos().DistanceTo(to) <= 3) User32.SetCursorPos(to.X, to.Y);
-        }
+        // Wait for arrival within rounding distance, then make it exact. Rounding across 0..32767 can
+        // land a pixel off; the event already came from this cursor's device, this only fixes the last pixel.
+        if (WaitFor(to, 3) && User32.CursorPos() != to) User32.SetCursorPos(to.X, to.Y);
     }
 
     public PointPx GetPointer() => User32.CursorPos();
@@ -146,7 +148,7 @@ internal sealed class DriverBackend : IInputBackend, IDisposable
         Submit(cursor - 1, at, buttons);
         _held[cursor] = buttons;
         // Let the HID stack deliver the button change before anything else happens.
-        Thread.Sleep(5);
+        Thread.Sleep(1);
     }
 
     public void Wheel(int cursor, PointPx at, int vertical, int horizontal)
@@ -156,7 +158,7 @@ internal sealed class DriverBackend : IInputBackend, IDisposable
         for (var i = 0; i < steps; i++)
         {
             Submit(cursor - 1, at, held, i < Math.Abs(vertical) ? Math.Sign(vertical) : 0, i < Math.Abs(horizontal) ? Math.Sign(horizontal) : 0);
-            Thread.Sleep(10);
+            Thread.Sleep(2);
         }
     }
 
