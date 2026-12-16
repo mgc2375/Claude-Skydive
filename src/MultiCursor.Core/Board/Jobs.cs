@@ -37,6 +37,8 @@ public sealed class JobSpec
     public int QueueTimeoutMs { get; set; } = 120_000;
     /// <summary>Skip the decision model: run the only option directly (the brain has decided). Not allowed for destructive options.</summary>
     public bool Direct { get; set; }
+    /// <summary>Higher goes first when hands are short (default 0; 10 = urgent). Between equals, brains share the hands fairly.</summary>
+    public int Priority { get; set; }
 }
 
 public sealed class JobOption

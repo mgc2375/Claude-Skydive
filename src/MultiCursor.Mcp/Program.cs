@@ -67,6 +67,12 @@ internal static class ServerText
         - When a playbook works and you will need it again, give the option save_as (with {{placeholders}} for
           values that change); next time use routine + args. Check routines before writing a new playbook.
 
+        Big work, several brains: as the lead, team_plan splits it into areas (levels, disciplines, windows, lists,
+        parts of the screen) and writes a brief per helper; start one helper agent per brief, in parallel. Helpers
+        pass their brain name on every call, team_claim an area, look with area (only their part), post jobs,
+        and team_done. No brain's job can touch an area another brain has: leave a team_note instead. The hands
+        are shared fairly between brains; give urgent jobs a higher priority. Notes for you appear in each look.
+
         Rules: the keyboard and focused window are shared, so every typing step belongs in the same option as
         the click that focuses the field. Touching the real mouse pauses everything; Ctrl+Alt+Shift+X stops all.
         The cursor_* tools still let you drive one cursor directly when you need to.

@@ -24,9 +24,10 @@ public static class UiTools
         [Description("Only controls inside this area of your latest image: x, y, width, height.")] double? x = null, double? y = null, double? width = null, double? height = null,
         [Description("How deep, 1-30 (default 6).")] int depth = 6,
         [Description("At most this many controls (default 200).")] int max = 200,
-        CancellationToken ct = default) =>
+        string? brain = null, CancellationToken ct = default) =>
         Guard(async () =>
         {
+            s = s.ForBrain(brain);
             var q = root ?? (window is null ? null : new UiQuery());
             if (q is not null && window is not null) q.Window = window;
             var r = await s.Daemon.CallAsync<TreeResult>(LiveMethods.UiTree,
@@ -45,9 +46,10 @@ public static class UiTools
         string? name = null, string? role = null, string? automation_id = null, string? window = null,
         [Description("name must match exactly (ignoring case).")] bool exact = false,
         double? x = null, double? y = null, double? width = null, double? height = null,
-        int max = 20, CancellationToken ct = default) =>
+        int max = 20, string? brain = null, CancellationToken ct = default) =>
         Guard(async () =>
         {
+            s = s.ForBrain(brain);
             var q = new UiQuery { Name = name, Role = role, AutomationId = automation_id, Window = window, Exact = exact };
             var r = await s.Daemon.CallAsync<FindResult>(LiveMethods.UiFind,
                 new UiFindParams { Element = q, Region = Region(s, x, y, width, height), Max = max }, ct);
@@ -59,9 +61,10 @@ public static class UiTools
 
     [McpServerTool(Name = "ui_at", ReadOnly = true)]
     [Description("What control is at a point of your latest image, as the app describes it.")]
-    public static Task<CallToolResult> At(CursorSession s, double x, double y, CancellationToken ct = default) =>
+    public static Task<CallToolResult> At(CursorSession s, double x, double y, string? brain = null, CancellationToken ct = default) =>
         Guard(async () =>
         {
+            s = s.ForBrain(brain);
             var p = s.Mapping is null ? new PointPx((int)x, (int)y) : s.ToScreen(x, y);
             var r = await s.Daemon.CallAsync<AtResult>(LiveMethods.UiAt, new UiAtParams { X = p.X, Y = p.Y }, ct);
             return Text(r.Control is null ? "No control there." : Line(r.Control, s.Mapping));

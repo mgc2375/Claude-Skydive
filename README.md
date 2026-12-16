@@ -309,3 +309,24 @@ layer (Windows UI Automation), used for what it is good at:
 
 Apps that draw their own content (CAD canvases, game views) describe little or nothing there. The mice
 work there as before. Turn the layer off with `--no-access`; force it for hands with `--input access`.
+
+## Several brains as a team
+
+One Claude leads, others help, and the hands are shared between them.
+
+- **Lead**: `team_plan` splits the work into areas: a part of the screen, a window, a lane, or a list
+  of items (levels, rooms, sheets). It writes a ready-made brief per helper. Start one helper agent per
+  brief, all at once, from the same Claude session (no extra setup). Separate Claude windows can join
+  too.
+- **Helpers** pass their own `brain` name on every call. Each one `team_claim`s an area, looks at only
+  that area (`look` with `area`), posts jobs, and finishes with `team_done` (done, or blocked with why).
+  Then it takes the next open area until none are left.
+- **No treading on each other**: a job that touches an area another brain has is refused, with the
+  reason, and the poster leaves a `team_note` instead. Jobs inside your own area run one at a time in
+  its lane.
+- **Notes**: notes go to everyone, to a named brain, or to whoever has an area. They appear in that
+  brain's next look.
+- **Fair hands**: between jobs of equal priority, hands go first to the brain using the fewest right
+  now, then to the one served longest ago, so one busy brain cannot starve the rest. `priority` (10 =
+  urgent) jumps the queue.
+- **Dropouts**: a helper that goes quiet for 3 minutes loses its area, and it opens again for others.

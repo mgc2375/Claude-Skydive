@@ -39,3 +39,6 @@ Rules for working in this repo.
   * A control that cannot do what was asked throws `NotAccessibleException` and does nothing; only the `auto` route
     may then fall back, to the real pointer.
   * Password values are never read ("(hidden)").
+* Teams (`src/MultiCursor.Core/Board/Team.cs`): a brain's job must never touch an area another brain has claimed
+  (`TeamBoard.Admit`, checked in `BoardScheduler.Post`). Helper agents share one MCP connection, so anything per brain
+  (looks, coordinates) is keyed by brain name (`CursorSession.ForBrain`, `LiveServices.Looks`), never by connection.

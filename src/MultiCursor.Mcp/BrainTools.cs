@@ -28,14 +28,17 @@ public static class BrainTools
         [Description("0 = primary monitor (default).")] int? monitor = null,
         [Description("png for lossless (small text), jpeg default.")] string? format = null,
         [Description("auto (default): an image only when something changed since your last look; always; never.")] string? image = null,
+        [Description("Look at your team area only (its id): its part of the screen and its events. Your coordinates are then in that picture.")] string? area = null,
+        [Description("Your name on the team, if you are a helper agent sharing this connection (the lead gives it to you). Omit otherwise.")] string? brain = null,
         CancellationToken ct = default) =>
         Guard(async () =>
         {
+            s = s.ForBrain(brain);
             var p = new LookParams
             {
                 Monitor = monitor ?? s.Monitor ?? 0, BudgetTokens = budget_tokens, TimeoutMs = timeout_ms, Format = format ?? "jpeg",
                 Until = until?.Select((c, i) => ToCondition(s, c, i)).ToList(),
-                Image = image ?? "auto", Brain = s.Daemon.Name,
+                Image = image ?? "auto", Brain = s.BrainName, Area = area,
             };
             var r = await s.Daemon.CallAsync<LookResult>(LiveMethods.Look, p, ct);
             s.Mapping = r.Mapping;
@@ -53,12 +56,14 @@ public static class BrainTools
                  "delete/overwrite/send options. direct: true runs a single safe option without the decision model.")]
     public static Task<CallToolResult> PostJobs(CursorSession s,
         [Description("The jobs. Coordinates are pixel positions in your latest look.")] JobInput[] jobs,
+        [Description("Your name on the team, if you are a helper agent sharing this connection (the lead gives it to you). Omit otherwise.")] string? brain = null,
         CancellationToken ct = default) =>
         Guard(async () =>
         {
+            s = s.ForBrain(brain);
             if (s.Mapping is null) throw new DaemonException(ErrorCodes.BadRequest, "Look first: coordinates are positions in your latest look.");
             var specs = jobs.Select((j, i) => ToSpec(s, j, i)).ToList();
-            var r = await s.Daemon.CallAsync<PostResult>(LiveMethods.Post, new PostParams { Jobs = specs, Brain = s.Daemon.Name }, ct);
+            var r = await s.Daemon.CallAsync<PostResult>(LiveMethods.Post, new PostParams { Jobs = specs, Brain = s.BrainName }, ct);
             return Text($"Posted {r.Ids.Count} job(s): {string.Join(", ", r.Ids)}. They run now; look to see results.");
         });
 
@@ -66,9 +71,12 @@ public static class BrainTools
     [Description("Remember what is in an area of your latest look (an icon, a button, a label) under a name. Steps can then target it " +
                  "(target_image) and conditions wait for it (seen/gone), found on screen by the PC wherever it appears, with no look needed.")]
     public static Task<CallToolResult> RememberImage(CursorSession s, string name,
-        [Description("Area in look-image pixels: left.")] double x, double y, double width, double height, CancellationToken ct = default) =>
+        [Description("Area in look-image pixels: left.")] double x, double y, double width, double height,
+        [Description("Your name on the team, if you are a helper agent sharing this connection (the lead gives it to you). Omit otherwise.")] string? brain = null,
+        CancellationToken ct = default) =>
         Guard(async () =>
         {
+            s = s.ForBrain(brain);
             var tl = s.ToScreen(x, y);
             var m = s.Mapping!;
             var region = new[] { tl.X, tl.Y, Math.Max(1, (int)Math.Round(width * m.Scale)), Math.Max(1, (int)Math.Round(height * m.Scale)) };
@@ -80,9 +88,11 @@ public static class BrainTools
     [Description("Read the text in an area (or the whole screen) on the PC and get it back as text with positions in your look's " +
                  "coordinates - much cheaper than an image when you only need words, numbers or values.")]
     public static Task<CallToolResult> ReadText(CursorSession s, double? x = null, double? y = null, double? width = null, double? height = null,
+        [Description("Your name on the team, if you are a helper agent sharing this connection (the lead gives it to you). Omit otherwise.")] string? brain = null,
         CancellationToken ct = default) =>
         Guard(async () =>
         {
+            s = s.ForBrain(brain);
             int[]? region = null;
             if (x is not null || y is not null || width is not null || height is not null)
             {
@@ -165,8 +175,11 @@ public static class BrainTools
         public bool? Direct { get; set; }
         [Description("How the hand's clicks reach the app: auto (default: straight to the window where possible, else the shared cursor), " +
                      "direct (straight to the window only: many hands in one window at once), concurrent (direct, and the app handles it " +
-                     "on a separate thread at the same time - only for apps that tolerate it), real (the shared cursor).")]
+                     "on a separate thread at the same time - only for apps that tolerate it), access (through the app's accessibility layer, no pointer), " +
+                     "real (the shared cursor).")]
         public string? Input { get; set; }
+        [Description("Higher runs first when hands are short (0 default, 10 urgent).")]
+        public int? Priority { get; set; }
     }
 
     public sealed class PlayStepInput
@@ -299,6 +312,7 @@ public static class BrainTools
             When = j.When is null ? null : ToCondition(s, j.When, index),
             WhenTimeoutMs = j.WhenTimeoutMs ?? 30_000,
             Direct = j.Direct ?? false,
+            Priority = j.Priority ?? 0,
             Input = j.Input is null ? null : j.Input.Trim().ToLowerInvariant() switch
             {
                 "auto" => InputRoute.Auto, "direct" => InputRoute.Direct, "concurrent" => InputRoute.Concurrent, "real" => InputRoute.Real,
@@ -375,6 +389,13 @@ public static class BrainTools
         sb.AppendLine($"Top {m.ImageWidth}x{m.ImageHeight} of the image is the whole screen (1 px = {m.Scale:0.##} screen px): use its coordinates.");
         foreach (var c in r.Crops) sb.AppendLine($"Close-up {c.Label}");
         if (r.Paused is not null) sb.AppendLine($"PAUSED: {r.Paused}");
+        if (r.Area is not null) sb.AppendLine($"This look is of your area {r.Area.Name} only.");
+        if (r.Team is not null) sb.AppendLine(r.Team.Replace("team:", "Team:"));
+        if (r.Notes.Count > 0)
+        {
+            sb.AppendLine("Notes for you:");
+            foreach (var n in r.Notes) sb.AppendLine("  " + n.Line());
+        }
         if (r.Focus is not null) sb.AppendLine($"Keyboard focus: {UiTools.Line(r.Focus, m)}");
         sb.AppendLine($"Decision model: {r.Decider}; hands: {string.Join(", ", r.Hands)}.");
         var needs = r.Finished.Where(j => j.State == JobState.NeedsBrain).ToList();

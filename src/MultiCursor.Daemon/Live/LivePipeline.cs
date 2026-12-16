@@ -73,9 +73,13 @@ internal sealed class LivePipeline : IDisposable
         {
             Routines = new RoutineStore(Path.Combine(o.Folder, "routines")),
         };
+        var team = new TeamBoard();
+        team.Said += text => Hub.Add(PerceptionEvent.Note, $"team: {text}");
+        Board.Team = team;
         Folder = new LiveFolder(o.Folder, Hub, Board, Summary);
         Services = new LiveServices
         {
+            Team = team,
             Eyes = Hub, Board = Board, Folder = Folder, Render = ClipRenderer.Render, Finder = Finder, Access = arbiter.Access?.Reader,
             Monitors = () => Daemon.ScreenCapture.Monitors(),
         };
@@ -144,6 +148,7 @@ internal sealed class LivePipeline : IDisposable
         sb.AppendLine($"# multi-cursor live state  ({DateTime.Now:HH:mm:ss.fff})");
         sb.AppendLine();
         sb.AppendLine($"- decision model: {Board.DeciderName}");
+        if (Board.Team is { } t && t.Areas().Count > 0) sb.AppendLine("- team:").AppendLine(t.Status(null));
         sb.AppendLine($"- hands: {string.Join(", ", Board.Hands)}; paused: {_arbiter.PauseReason ?? "no"}");
         sb.AppendLine($"- eyes: {_fps} frames/s, last grab took {_eyes.LastGrabMs:0} ms");
         sb.AppendLine($"- routines: {string.Join(", ", Board.Routines!.List().Select(r => $"{r.Name} ({r.Successes}/{r.Uses})"))}");

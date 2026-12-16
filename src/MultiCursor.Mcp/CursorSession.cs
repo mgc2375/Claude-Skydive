@@ -8,7 +8,30 @@ public sealed class CursorSession
 {
     public CursorSession(DaemonClient daemon) => Daemon = daemon;
 
+    private CursorSession(DaemonClient daemon, string brain, CursorSession parent)
+    {
+        Daemon = daemon;
+        _brain = brain;
+        Format = parent.Format;
+    }
+
+    private readonly string? _brain;
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, CursorSession> _brains = new(StringComparer.OrdinalIgnoreCase);
+
     public DaemonClient Daemon { get; }
+
+    /// <summary>Who this is on the team board: the MCP client's own name, or a helper agent's.</summary>
+    public string BrainName => _brain ?? Daemon.Name;
+
+    /// <summary>
+    /// The view of one brain. Helper agents started inside one Claude session share its connection;
+    /// each passes its own brain name and gets its own latest look (and so its own coordinates).
+    /// </summary>
+    public CursorSession ForBrain(string? brain)
+    {
+        if (string.IsNullOrWhiteSpace(brain) || _brain is not null || brain.Trim().Equals(Daemon.Name, StringComparison.OrdinalIgnoreCase)) return this;
+        return _brains.GetOrAdd(brain.Trim(), b => new CursorSession(Daemon, b, this));
+    }
     public ScreenMapping? Mapping { get; set; }
     public int? Monitor { get; set; }
     /// <summary>Screenshot encoding: jpeg (fast, default) or png.</summary>

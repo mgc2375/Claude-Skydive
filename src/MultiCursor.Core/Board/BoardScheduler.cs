@@ -19,6 +19,9 @@ public sealed class BoardScheduler : IDisposable
     private readonly List<Entry> _jobs = new();
     private readonly Queue<int> _freeHands;
     private readonly HashSet<string> _busyLanes = new();
+    /// <summary>When each brain last got a hand (a dispatch counter): between equals, the one served longest ago goes next.</summary>
+    private readonly Dictionary<string, long> _lastServed = new();
+    private long _serveSeq;
     private readonly SemaphoreSlim _wake = new(0);
     private readonly CancellationTokenSource _cts = new();
     private readonly Task _loop;
@@ -31,6 +34,9 @@ public sealed class BoardScheduler : IDisposable
     public event Action<string, DecisionRequest, Decision>? Decided;
     /// <summary>Saved routines; null = routines are not available.</summary>
     public RoutineStore? Routines { get; set; }
+
+    /// <summary>Brains working as a team: jobs may not touch an area another brain has.</summary>
+    public TeamBoard? Team { get; set; }
 
     public BoardScheduler(Arbiter arbiter, PerceptionHub eyes, IReadOnlyList<int> hands, IDecider decider,
         DecisionPolicy? policy = null, Func<string?>? context = null)
@@ -88,6 +94,8 @@ public sealed class BoardScheduler : IDisposable
                     errors.Add($"{where}: option names must be distinct.");
                 if (job.Direct && (job.Options.Count != 1 || job.Options[0].Destructive))
                     errors.Add($"{where}: direct jobs have exactly one option and it cannot be destructive.");
+                if (Team is not null && job.Brain is not null && Team.Admit(job, job.Brain) is { } clash)
+                    errors.Add($"{where}: {clash}");
                 foreach (var dep in job.After ?? new())
                     if (!known.Contains(dep) && !jobs.Any(j => j.Id == dep) && !jobs.Take(i).Any(j => j.Id == dep))
                         errors.Add($"{where}: after names an unknown job '{dep}'.");
@@ -169,6 +177,7 @@ public sealed class BoardScheduler : IDisposable
                 // Ready: dependencies done, lane free, and not more than there are free hands.
                 ready = new List<Entry>();
                 var lanes = new HashSet<string>(_busyLanes);
+                var candidates = new List<Entry>();
                 foreach (var e in _jobs.Where(e => e.Status.State == JobState.Queued))
                 {
                     if ((e.Spec.After ?? new()).Any(d => _jobs.First(x => x.Status.Id == d).Status.State != JobState.Done)) continue;
@@ -179,12 +188,29 @@ public sealed class BoardScheduler : IDisposable
                         watch.Add(e);
                         continue;
                     }
-                    if (_freeHands.Count == 0) break;
-                    if (e.Spec.Lane is { } lane && !lanes.Add(lane)) continue;
+                    candidates.Add(e);
+                }
+                // Hands go to the highest priority first; between equals, to the brain using the fewest
+                // hands right now, then to the one served longest ago, then in posting order. One busy
+                // brain cannot starve the others.
+                var using_ = _jobs.Where(e => (e.ReservedHand is not null || e.Status.State == JobState.Running) && !e.Status.Final)
+                    .GroupBy(e => e.Spec.Brain ?? "").ToDictionary(g => g.Key, g => g.Count());
+                while (_freeHands.Count > 0 && candidates.Count > 0)
+                {
+                    var top = candidates.Max(e => e.Spec.Priority);
+                    var pick = candidates.Where(e => e.Spec.Priority == top)
+                        .OrderBy(e => using_.GetValueOrDefault(e.Spec.Brain ?? ""))
+                        .ThenBy(e => _lastServed.GetValueOrDefault(e.Spec.Brain ?? ""))
+                        .ThenBy(e => e.Status.PostedAt)
+                        .First();
+                    candidates.Remove(pick);
+                    if (pick.Spec.Lane is { } lane && !lanes.Add(lane)) continue;
                     // Reserve the hand now, so a job never decides without a hand to run on.
-                    e.ReservedHand = _freeHands.Dequeue();
-                    e.Status.State = JobState.Deciding;
-                    ready.Add(e);
+                    pick.ReservedHand = _freeHands.Dequeue();
+                    pick.Status.State = JobState.Deciding;
+                    using_[pick.Spec.Brain ?? ""] = using_.GetValueOrDefault(pick.Spec.Brain ?? "") + 1;
+                    _lastServed[pick.Spec.Brain ?? ""] = ++_serveSeq;
+                    ready.Add(pick);
                 }
                 foreach (var e in ready) if (e.Spec.Lane is { } l) _busyLanes.Add(l);
             }
