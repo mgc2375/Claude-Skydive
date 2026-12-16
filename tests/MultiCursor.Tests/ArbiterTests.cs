@@ -296,15 +296,20 @@ public class ArbiterTests
     }
 
     [Fact]
-    public async Task Default_timings_keep_a_click_fast()
+    public async Task Default_timings_keep_a_click_and_a_long_drag_fast()
     {
+        // Sum the pauses the arbiter itself asks for: deterministic, unlike timing a shared CI machine.
         var b = new FakeBackend();
         using var a = new Arbiter(b);
+        var paused = 0;
+        a.SleepHook = ms => Interlocked.Add(ref paused, ms);
         var c = a.Acquire("a");
-        await a.RunAsync(c.Id, Click(5, 5)); // warm up
-        var sw = System.Diagnostics.Stopwatch.StartNew();
-        for (var i = 0; i < 10; i++) await a.RunAsync(c.Id, Click(10 + i, 10));
-        // 12 ms hold + 15 ms settle per click, plus scheduling.
-        Assert.True(sw.ElapsedMilliseconds < 10 * 60, $"10 clicks took {sw.ElapsedMilliseconds} ms");
+
+        await a.RunAsync(c.Id, Click(10, 10));
+        Assert.True(paused <= 30, $"a click pauses {paused} ms");
+
+        paused = 0;
+        await a.RunAsync(c.Id, new DragGesture { Path = { new[] { 0, 0 }, new[] { 1900, 1000 } } });
+        Assert.True(paused <= 120, $"a full-screen drag pauses {paused} ms");
     }
 }

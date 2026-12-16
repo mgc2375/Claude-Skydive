@@ -669,9 +669,12 @@ public sealed class Arbiter : IDisposable
         }
     }
 
-    private static void Sleep(int ms)
+    /// <summary>Every deliberate pause goes through here; tests can observe them instead of timing wall clocks.</summary>
+    internal Action<int> SleepHook { get; set; } = Thread.Sleep;
+
+    private void Sleep(int ms)
     {
-        if (ms > 0) Thread.Sleep(ms);
+        if (ms > 0) SleepHook(ms);
     }
 
     // ------------------------------------------------------------------ plumbing
