@@ -53,13 +53,14 @@ public class ParityTests
     }
 
     [SkippableFact("LAYA_CHECKPOINT", "LAYA_ONNX_DIR")]
-    public void The_fast_path_keeps_every_choice_and_confirms_unsure_ones_exactly()
+    public void An_installed_int8_model_is_checked_on_this_cpu_and_never_changes_a_choice()
     {
         var golden = Load();
         using var d = new LayaDecider(new LayaOptions
         {
             CheckpointDirectory = Checkpoint, FastModel = Onnx("laya.int8.onnx"), ExactModel = Onnx("laya.onnx"), UseGpu = false,
         });
+        Console.WriteLine($"fast path: {d.FastPathProblem ?? "checked and in use"} ({d.Name})");
         var got = d.Decide(Requests(golden));
         for (var i = 0; i < golden.Count; i++)
         {

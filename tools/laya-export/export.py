@@ -2,12 +2,15 @@
 
 Nothing here runs on the Windows PC. It produces:
   laya.onnx        fp32, exact (matches the PyTorch reference to ~1e-4)
-  laya.int8.onnx   dynamic int8, ~3x faster on CPU; same choices, lower confidence (the decider
-                   confirms unsure fast answers with laya.onnx)
-  manifest.json    checkpoint revision, sha256 of each file, measured parity
-and refuses to write them if the fp32 export does not match PyTorch.
+  manifest.json    checkpoint revision, sha256, measured parity
+and refuses to write them if the export does not match PyTorch.
 
-Usage: python export.py --out DIR
+--int8 also writes laya.int8.onnx (dynamic int8, ~3x faster on CPU). It is NOT published by
+default: Laya does not survive int8 reliably - on some CPUs it changed decisions with high
+confidence (measured: 1 of 5 cases on a CI runner, drift up to 0.77). The decider only uses an
+int8 file after checking it against the exact model on the machine it runs on.
+
+Usage: python export.py --out DIR [--int8]
 """
 import argparse, hashlib, json, os, sys, time
 
@@ -39,6 +42,7 @@ def sha256(path):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", required=True)
+    ap.add_argument("--int8", action="store_true")
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
     fp32, int8 = os.path.join(a.out, "laya.onnx"), os.path.join(a.out, "laya.int8.onnx")
@@ -67,14 +71,15 @@ def main():
                                     "logits": {0: "n", 1: "k"}, "act_logits": {0: "n"}})
     print("exported fp32 in %.0f s" % (time.time() - t), file=sys.stderr)
 
-    from onnxruntime.quantization import QuantType, quantize_dynamic
-    quantize_dynamic(fp32, int8, weight_type=QuantType.QInt8)
-    print("quantized int8", file=sys.stderr)
+    if a.int8:
+        from onnxruntime.quantization import QuantType, quantize_dynamic
+        quantize_dynamic(fp32, int8, weight_type=QuantType.QInt8)
+        print("quantized int8", file=sys.stderr)
 
     question = {"action": {"type": "choice", "instructions": "Which action carries out this judgment?", "criteria": OPTIONS}}
     ref = [agent.predict(c, question)["answers"]["action"] for c in CASES]
     parity = {}
-    for name, path in (("fp32", fp32), ("int8", int8)):
+    for name, path in (("fp32", fp32), ("int8", int8)) if a.int8 else (("fp32", fp32),):
         onnx_agent = ONNXAgent(REPO, onnx_path=path)
         got = [onnx_agent.predict(c, question)["answers"]["action"] for c in CASES]
         parity[name] = {
@@ -85,14 +90,15 @@ def main():
     print(json.dumps(parity), file=sys.stderr)
     if parity["fp32"]["max_prob_diff"] > 0.002 or parity["fp32"]["same_choice"] != len(CASES):
         sys.exit("fp32 ONNX does not match PyTorch; not publishing it")
-    if parity["int8"]["same_choice"] != len(CASES):
-        sys.exit("int8 ONNX changed a decision; not publishing it")
+    if a.int8 and parity["int8"]["same_choice"] != len(CASES):
+        print("int8 changed a decision on this CPU; removing it", file=sys.stderr)
+        os.remove(int8)
 
     manifest = {
         "checkpoint": REPO,
         "revision": getattr(agent, "revision", None),
         "laya_version": laya.__version__ if hasattr(laya, "__version__") else None,
-        "files": {os.path.basename(p): sha256(p) for p in (fp32, int8)},
+        "files": {os.path.basename(p): sha256(p) for p in (fp32, int8) if os.path.exists(p)},
         "parity": parity,
     }
     with open(os.path.join(a.out, "manifest.json"), "w") as f:

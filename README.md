@@ -68,8 +68,7 @@ Claude works a Windows desktop live, with the seeing and thinking separate from 
 It answers "which of these options?" in one forward pass, without generating text. Nothing in it
 runs Python on the PC:
 * **Text preparation:** the official .NET Laya port (tokenizer, question layout, calibration).
-* **The model:** ONNX Runtime, on the GPU through DirectML or on the CPU. It runs int8 first, and
-  any answer below 0.85 confidence is re-decided by the exact fp32 model.
+* **The model:** ONNX Runtime, at full precision, on the GPU through DirectML or on the CPU.
 * **Without the ONNX files:** the pure-C# Laya engine runs the model instead. It gives the same
   answers, more slowly.
 
@@ -82,8 +81,13 @@ Measured on a 4-core cloud VM, per decision:
 |---|---|---|
 | Python | 350–420 ms | the reference |
 | ONNX fp32 | 400–450 ms | identical |
-| ONNX int8 | 135–155 ms | same choices |
 | Pure C# | 550–700 ms | identical |
+
+Decisions that become ready together share one pass: 6 took 1.5 s, about 250 ms each.
+
+int8 is not used. It was about 3x faster, but it changed decisions with high confidence, on the CI
+runner and here. If an int8 file is installed, the daemon checks it against the exact model on that
+PC and ignores it if they disagree. GPU timings have not been measured.
 
 See `tools/laya-export/README.md`.
 

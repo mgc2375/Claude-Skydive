@@ -12,7 +12,10 @@ public sealed record LayaOptions
 {
     /// <summary>A Laya checkpoint directory (tokenizer/, rl_agent_config.json, and model.safetensors for the managed engine).</summary>
     public required string CheckpointDirectory { get; init; }
-    /// <summary>The int8 ONNX model (fast path). Optional.</summary>
+    /// <summary>
+    /// An int8 ONNX model (fast path). Optional, and only used after it agrees with the exact model on
+    /// this machine: int8 Laya changed decisions on some CPUs.
+    /// </summary>
     public string? FastModel { get; init; }
     /// <summary>The fp32 ONNX model (exact). Optional.</summary>
     public string? ExactModel { get; init; }
@@ -39,6 +42,8 @@ public sealed class LayaDecider : IDecider, IDisposable
     private readonly object _managedGate = new();
 
     public string Name { get; }
+    /// <summary>Why an installed int8 model is not being used, or null.</summary>
+    public string? FastPathProblem { get; }
     public string Device { get; private set; } = "cpu";
 
     public LayaDecider(LayaOptions options)
@@ -47,12 +52,43 @@ public sealed class LayaDecider : IDecider, IDisposable
         var dir = options.CheckpointDirectory;
         _tok = HuggingFaceTokenizer.FromDirectory(Path.Combine(dir, "tokenizer"));
         _cfg = LayaConfig.Load(Path.Combine(dir, "rl_agent_config.json"));
-        if (options.FastModel is { } f && File.Exists(f)) _fast = Open(f);
         if (options.ExactModel is { } e && File.Exists(e)) _exact = Open(e);
+        if (options.FastModel is { } f && File.Exists(f))
+        {
+            _fast = Open(f);
+            FastPathProblem = _exact is null ? "no exact model to check the fast one against" : CheckFastPath();
+            if (FastPathProblem is not null) { _fast.Dispose(); _fast = null; }
+        }
         if (_fast is null && _exact is null) _managed = Laya.Agent.FromDirectory(dir);
         Name = _managed is not null ? "laya (managed)" :
             _fast is not null && _exact is not null ? $"laya int8+fp32 ({Device})" :
             _fast is not null ? $"laya int8 ({Device})" : $"laya fp32 ({Device})";
+    }
+
+    /// <summary>Probe decisions the fast model must get exactly as the exact model does, on this machine's CPU.</summary>
+    private static readonly (string State, string[] Options)[] Probes =
+    {
+        ("Judgment: door D-14 has no fire rating; Part B requires FD30S. Set its Fire Rating parameter to FD30S.", new[] { "set_parameter", "move_element", "delete_element", "change_type", "none" }),
+        ("Judgment: the door is 600 mm too far left of the opening; move it 600 mm to the right.", new[] { "set_parameter", "move_element", "delete_element", "change_type", "none" }),
+        ("Judgment: two identical extinguishers are stacked at the same spot; remove the duplicate.", new[] { "set_parameter", "move_element", "delete_element", "change_type", "none" }),
+        ("Judgment: the plant room door already meets the standard. No change needed.", new[] { "set_parameter", "move_element", "delete_element", "change_type", "none" }),
+        ("Judgment: door D-21 must be swapped to the 926 x 2040 FD30S door type.", new[] { "set_parameter", "move_element", "delete_element", "change_type", "none" }),
+        ("Judgment: a warning dialog asks to confirm; press OK to continue.", new[] { "click_ok", "click_cancel", "none" }),
+    };
+
+    private string? CheckFastPath()
+    {
+        var requests = Probes.Select(p => new DecisionRequest(p.State, p.Options.Select(o => (o, (string?)null)).ToList())).ToList();
+        var questions = requests.Select(Question).ToList();
+        var fast = Run(_fast!, requests, questions);
+        var exact = Run(_exact!, requests, questions);
+        for (var i = 0; i < requests.Count; i++)
+        {
+            int fi = Array.IndexOf(fast[i], fast[i].Max()), ei = Array.IndexOf(exact[i], exact[i].Max());
+            if (fi != ei) return $"the int8 model chose '{requests[i].Options[fi].Name}' where the exact model chose '{requests[i].Options[ei].Name}' on this CPU";
+            if (fast[i][fi] > exact[i][ei] + 0.05) return "the int8 model is more confident than the exact model on this CPU";
+        }
+        return null;
     }
 
     private InferenceSession Open(string path)
