@@ -4,7 +4,11 @@ using MultiCursor.Daemon.Overlay;
 namespace MultiCursor.Daemon;
 
 /// <summary>
+/// multicursord --selftest     check everything Windows-only on this PC and report PASS/FAIL
 /// multicursord [--backend auto|driver|sendinput] [--cursors N] [--hide-markers-in-screenshots]
+///              [--hands N] [--fps N] [--live-dir DIR] [--laya DIR] [--no-laya] [--no-live]
+///              [--input auto|direct|concurrent|access|real]   how hands' clicks reach apps (default auto)
+///              [--no-access]   do not use the apps' accessibility layer (UI Automation)
 /// One per user session. Start it once; every agent's MCP server connects to it.
 /// </summary>
 internal static class Program
@@ -12,6 +16,20 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        if (args.Length >= 2 && args[0] == "--selftest-app")
+        {
+            Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
+            Application.EnableVisualStyles();
+            Application.Run(new SelfTest.SelfTestApp(args[1]));
+            return 0;
+        }
+        if (args.Contains("--selftest"))
+        {
+            TimeBeginPeriod(1);
+            Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
+            try { return SelfTest.SelfTest.Run(); }
+            finally { TimeEndPeriod(1); }
+        }
         using var single = new Mutex(true, @"Local\MultiCursorDaemon", out var first);
         if (!first)
         {
@@ -27,6 +45,7 @@ internal static class Program
         var backendChoice = Arg("--backend", "auto");
         var cursors = int.TryParse(Arg("--cursors", "8"), out var n) ? Math.Clamp(n, 1, 16) : 8;
         var hideMarkers = args.Contains("--hide-markers-in-screenshots");
+        var live = !args.Contains("--no-live");
 
         // Windows rounds sleeps up to its timer tick (often 15.6 ms). 1 ms resolution while the daemon
         // runs makes every short pause (click hold, drag step, settle) take what it says.
@@ -50,15 +69,41 @@ internal static class Program
         backend = driver is not null ? driver : new SendInputBackend(cursors);
 
         using var arbiter = new Arbiter(backend);
+        // The apps' accessibility layer: ui actions, element targets, and the fallback for windows
+        // that will not take direct input. A dependency of everything above, not a replacement for it.
+        if (!args.Contains("--no-access"))
+        {
+            try
+            {
+                arbiter.Access = new MultiCursor.Access.AccessInput(new MultiCursor.Uia.WindowsAccessibility());
+                Log.Info("Accessibility layer: UI Automation.");
+            }
+            catch (Exception ex) { Log.Error($"Accessibility layer unavailable: {ex.Message}"); }
+        }
         using var ui = new Control();
         ui.CreateControl();
         var context = new ApplicationContext();
         using var overlay = new OverlayManager(ui, arbiter, hideMarkers, () => context.ExitThread());
         using var control = new ControlWindow(arbiter);
         using var server = new DaemonServer(arbiter, ScreenCapture.Capture, ScreenCapture.Monitors, Log.Info, Log.Error);
+        Live.LivePipeline? pipeline = null;
+        if (live)
+        {
+            var defaultHands = Math.Min(4, Math.Max(1, backend.MaxCursors - 1));
+            var hands = int.TryParse(Arg("--hands", defaultHands.ToString()), out var h) ? Math.Clamp(h, 1, Math.Max(1, backend.MaxCursors - 1)) : defaultHands;
+            var fps = int.TryParse(Arg("--fps", "15"), out var f) ? f : 15;
+            var folder = Arg("--live-dir", Path.Combine(DaemonInfo.Directory, "live"));
+            var input = Arg("--input", "auto").ToLowerInvariant() switch
+            {
+                "real" => InputRoute.Real, "direct" => InputRoute.Direct, "concurrent" => InputRoute.Concurrent, "access" => InputRoute.Access, _ => InputRoute.Auto,
+            };
+            pipeline = new Live.LivePipeline(arbiter, new Live.LiveOptions(hands, fps, folder, Arg("--laya", "") is { Length: > 0 } l ? l : null, !args.Contains("--no-laya"), input));
+            server.Live = pipeline.Services;
+        }
         server.Start();
 
         Application.Run(context);
+        pipeline?.Dispose();
         Log.Info("Exiting.");
         driver?.Dispose();
         TimeEndPeriod(1);

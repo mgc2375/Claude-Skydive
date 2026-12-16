@@ -27,26 +27,54 @@ await builder.Build().RunAsync();
 internal static class ServerText
 {
     public const string Instructions = """
-        multi-cursor gives you your own mouse cursor on a Windows desktop that other agents are using at the same time.
-        Your cursor is drawn on screen as a coloured arrow with your name; theirs are drawn too.
+        multi-cursor lets you work a Windows desktop live, with the seeing and thinking separate from the doing.
 
-        How to work:
-        1. cursor_screenshot first. All coordinates are pixel positions in your latest screenshot.
-        2. Act. Each action runs as one uninterrupted unit: other agents' clicks never land in the middle of yours.
-        3. Look before and after every action that matters. Other agents change the screen between your screenshots.
+        You are a BRAIN: you look and you judge. Hands (several mice) do the clicking, in parallel, and a fast
+        decision model on the PC turns each of your judgments into the right action.
 
-        For speed (every tool call costs a round trip):
-        - When you know the next several steps, do them in ONE cursor_sequence call (click, type, keys, wait, drag...),
-          which also returns a screenshot at the end.
-        - Otherwise pass screenshot_after: true instead of calling cursor_screenshot separately.
-        - Use cursor_zoom only when you cannot read something; screenshots are JPEG unless you ask for png.
+        Work like this:
+        1. look: see what happened since your last look (screen + sharp close-ups of what changed + events +
+           your jobs' results). Pass until: [...] to wait for something (a dialog, the screen settling)
+           instead of guessing delays. Coordinates are pixel positions in the TOP part of the latest look.
+        2. post_jobs: for each thing that should happen, post a job: your judgment in plain words, and the
+           candidate actions (each a list of steps). The decision model picks one, or none if your judgment
+           does not call for any, and a free hand does it. post_jobs returns at once: keep looking and
+           thinking while hands work. Use after for order, lane for things in the same window, expect to
+           have the result checked, destructive for anything that deletes, overwrites or sends.
+        3. look again: finished jobs, and NEEDS YOU for jobs the decision model was unsure about. When nothing on screen
+           changed, a look is text only (no image tokens): it is cheap to look often.
 
-        Rules of the shared desktop:
-        - The keyboard and the focused window are shared. Always give focus_x/focus_y to cursor_type and cursor_keys
-          when the target is a field, so the click and the typing happen together.
-        - Holding a button (cursor_press) blocks every other agent. Prefer cursor_drag. Release quickly.
-        - If a person touches the mouse or keyboard, everyone waits; if the person pauses agents, actions wait and
-          eventually fail with "paused". Do not retry in a loop: report it.
-        - If the pointer does not land where asked, nothing is pressed and you get an error. Take a new screenshot.
+        To go fast, spend as few of your own turns as possible:
+        - Anything with more than one screen change is a PLAYBOOK, not several jobs: do, wait for what should happen,
+          when/else to branch on what does happen, choose to let the decision model pick a branch, end "ask" for
+          anything unexpected. It runs at the speed of the screen with no turn of yours in between.
+        - Pre-post what you expect next with when: the job fires the instant its situation appears (a dialog, a value).
+        - Post many jobs at once; independent ones run in parallel on different hands. Use lane per window.
+        - Several brains can work at once (each looks and posts its own jobs; each look reports only your jobs).
+        - Aim at what is shown, not at pixels, when you can: target_text / target_image on steps, seen / gone in
+          conditions. The PC reads the screen itself when the step runs, so it works even if things moved.
+          remember_image marks an icon once; read_text gets words and numbers back as text instead of an image.
+        - Most apps also describe their own controls (the accessibility layer): ui_tree / ui_find give exact names,
+          values and states as text, with no image. A step with action ui (or ui_do) presses, ticks, picks, opens or
+          sets a control through the app itself: no pointer, no focus, no waiting for other hands, so dozens can
+          run at once. Any step can aim at a control with element instead of x/y or text. Where an app does not
+          describe a control (canvases, drawing views), use the mice as usual. Wait on a control's state with a
+          control condition (enabled, value_equals, toggled, present: false), and fill a whole form in one step
+          with parallel: true on an option of ui steps; windows that refuse direct input
+          fall back to the accessibility layer automatically.
+        - Playbooks recover from surprises on their own (a warning to accept, a dialog to dismiss, a retry);
+          you only see the ones the decision model was unsure about.
+        - When a playbook works and you will need it again, give the option save_as (with {{placeholders}} for
+          values that change); next time use routine + args. Check routines before writing a new playbook.
+
+        Big work, several brains: as the lead, team_plan splits it into areas (levels, disciplines, windows, lists,
+        parts of the screen) and writes a brief per helper; start one helper agent per brief, in parallel. Helpers
+        pass their brain name on every call, team_claim an area, look with area (only their part), post jobs,
+        and team_done. No brain's job can touch an area another brain has: leave a team_note instead. The hands
+        are shared fairly between brains; give urgent jobs a higher priority. Notes for you appear in each look.
+
+        Rules: the keyboard and focused window are shared, so every typing step belongs in the same option as
+        the click that focuses the field. Touching the real mouse pauses everything; Ctrl+Alt+Shift+X stops all.
+        The cursor_* tools still let you drive one cursor directly when you need to.
         """;
 }

@@ -39,7 +39,9 @@ internal sealed class FakeBackend : IInputBackend
 
     public void Wheel(int cursor, PointPx at, int vertical, int horizontal) => Log($"{cursor}:wheel {vertical},{horizontal}");
     public void Key(ushort vk, bool down) => Log($"key {(down ? "down" : "up")} {vk:X2}");
-    public void Text(string text) => Log($"text {text}");
+    /// <summary>Called after text is "typed", so a test app can react to it.</summary>
+    public Action<string>? OnText { get; set; }
+    public void Text(string text) { Log($"text {text}"); OnText?.Invoke(text); }
 
     private void Log(string e)
     {

@@ -11,3 +11,34 @@ Rules for working in this repo.
 * Agents' coordinates are screenshot pixels. Only `ScreenMapping` turns them into screen pixels.
 * Build: `dotnet build MultiCursor.sln -c Release`. Test: `dotnet test tests/MultiCursor.Tests`. The driver only builds on Windows with the WDK (see CI).
 * Never claim something works on Windows unless it was run there; CI only compiles the Windows parts.
+* The live pipeline is in `src/MultiCursor.Core/Perception` and `src/MultiCursor.Core/Board`:
+  * eyes: `PerceptionHub`, `ChangeTracker`, `ClipPlanner`
+  * the job board: `BoardScheduler`
+  * the folder: `LiveFolder`
+  * the API: `LiveApi`
+
+  All of it is testable here. `src/MultiCursor.Decide` is the Laya decider (.NET 10).
+  `src/MultiCursor.Uia` holds the UI Automation events.
+* The decision model must stay Python-free at run time. Python exists only in `tools/laya-export` (CI). If the Laya version, the
+  checkpoint or the prompt the board sends changes, regenerate `tests/MultiCursor.Decide.Tests/laya-golden.json` and run the
+  parity tests with `LAYA_CHECKPOINT` (and `LAYA_ONNX_DIR`) set.
+* A decision below the policy thresholds never acts: it goes back to a brain (`NeedsBrain`). Destructive options need the higher threshold.
+* Direct input:
+  * `native/mchook/mchook.c` and `src/MultiCursor.Core/Direct/DirectInput.cs` share one protocol:
+    * the registered `MultiCursor.Context.v1` message
+    * its wParam bits: hand 0-5, buttons 8-15, modifiers 16-23, concurrent 24, forget 25
+    * lParam = x | y << 32
+
+    Change both together, and keep `FakeApp` in the tests following the DLL's rules.
+  * The hook must never change real input: with no hand active, every replaced function calls the real one.
+  * It must restore every import it patched when it unloads.
+* Accessibility layer (a dependency under the mice, not a replacement for them):
+  * `src/MultiCursor.Core/Access` (platform-neutral: `IAccessibility`, `AccessInput`, `UiGesture`) and
+    `src/MultiCursor.Uia/WindowsAccessibility.cs` (UI Automation). `FakeAccess` in the tests follows the same rules.
+  * Ui actions never touch the pointer or keyboard, but they must still wait while the arbiter is paused.
+  * A control that cannot do what was asked throws `NotAccessibleException` and does nothing; only the `auto` route
+    may then fall back, to the real pointer.
+  * Password values are never read ("(hidden)").
+* Teams (`src/MultiCursor.Core/Board/Team.cs`): a brain's job must never touch an area another brain has claimed
+  (`TeamBoard.Admit`, checked in `BoardScheduler.Post`). Helper agents share one MCP connection, so anything per brain
+  (looks, coordinates) is keyed by brain name (`CursorSession.ForBrain`, `LiveServices.Looks`), never by connection.

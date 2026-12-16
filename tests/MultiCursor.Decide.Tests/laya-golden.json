@@ -1,0 +1,195 @@
+[
+ {
+  "state": "Judgment: door D-14 on the stair enclosure has no fire rating; Part B requires FD30S. Set its Fire Rating parameter to FD30S.",
+  "options": [
+   [
+    "set_parameter",
+    "change a value on the element"
+   ],
+   [
+    "move_element",
+    "move the element to another place"
+   ],
+   [
+    "delete_element",
+    "remove the element"
+   ],
+   [
+    "change_type",
+    "switch the element to a different type"
+   ],
+   [
+    "none",
+    "do nothing: the judgment does not call for any of these actions, or is unclear"
+   ]
+  ],
+  "choice": "set_parameter",
+  "probabilities": {
+   "set_parameter": 0.9209,
+   "move_element": 0.0023,
+   "delete_element": 0.0022,
+   "change_type": 0.0687,
+   "none": 0.0058
+  }
+ },
+ {
+  "state": "Judgment: the door D-03 is 600 mm too far left of the corridor wall opening; it should sit centred in the opening. Move it 600 mm to the right.",
+  "options": [
+   [
+    "set_parameter",
+    "change a value on the element"
+   ],
+   [
+    "move_element",
+    "move the element to another place"
+   ],
+   [
+    "delete_element",
+    "remove the element"
+   ],
+   [
+    "change_type",
+    "switch the element to a different type"
+   ],
+   [
+    "none",
+    "do nothing: the judgment does not call for any of these actions, or is unclear"
+   ]
+  ],
+  "choice": "move_element",
+  "probabilities": {
+   "set_parameter": 0.005,
+   "move_element": 0.9638,
+   "delete_element": 0.0096,
+   "change_type": 0.0143,
+   "none": 0.0074
+  }
+ },
+ {
+  "state": "Judgment: there are two identical extinguishers stacked at the same spot in the lobby; the second one is a duplicate. Remove the duplicate.",
+  "options": [
+   [
+    "set_parameter",
+    "change a value on the element"
+   ],
+   [
+    "move_element",
+    "move the element to another place"
+   ],
+   [
+    "delete_element",
+    "remove the element"
+   ],
+   [
+    "change_type",
+    "switch the element to a different type"
+   ],
+   [
+    "none",
+    "do nothing: the judgment does not call for any of these actions, or is unclear"
+   ]
+  ],
+  "choice": "delete_element",
+  "probabilities": {
+   "set_parameter": 0.0135,
+   "move_element": 0.0727,
+   "delete_element": 0.8487,
+   "change_type": 0.0306,
+   "none": 0.0345
+  }
+ },
+ {
+  "state": "Judgment: the plant room door is fine as modelled; it already meets the standard. No change needed.",
+  "options": [
+   [
+    "set_parameter",
+    "change a value on the element"
+   ],
+   [
+    "move_element",
+    "move the element to another place"
+   ],
+   [
+    "delete_element",
+    "remove the element"
+   ],
+   [
+    "change_type",
+    "switch the element to a different type"
+   ],
+   [
+    "none",
+    "do nothing: the judgment does not call for any of these actions, or is unclear"
+   ]
+  ],
+  "choice": "none",
+  "probabilities": {
+   "set_parameter": 0.0143,
+   "move_element": 0.0376,
+   "delete_element": 0.0214,
+   "change_type": 0.0312,
+   "none": 0.8955
+  }
+ },
+ {
+  "state": "Judgment: door D-21 uses the 826 mm leaf type but the escape route needs a 926 mm FD30S leaf; swap it to the 926 x 2040 FD30S door type.",
+  "options": [
+   [
+    "set_parameter",
+    "change a value on the element"
+   ],
+   [
+    "move_element",
+    "move the element to another place"
+   ],
+   [
+    "delete_element",
+    "remove the element"
+   ],
+   [
+    "change_type",
+    "switch the element to a different type"
+   ],
+   [
+    "none",
+    "do nothing: the judgment does not call for any of these actions, or is unclear"
+   ]
+  ],
+  "choice": "change_type",
+  "probabilities": {
+   "set_parameter": 0.0,
+   "move_element": 0.0,
+   "delete_element": 0.0,
+   "change_type": 0.9998,
+   "none": 0.0001
+  }
+ },
+ {
+  "state": "Judgment: A warning dialog appeared: 'Elements were deleted. Highlighted elements were joined but are not touching.' with buttons OK and Cancel. Dismiss it so work can continue.",
+  "options": [
+   [
+    "click_ok",
+    "press the OK button"
+   ],
+   [
+    "click_cancel",
+    "press the Cancel button"
+   ],
+   [
+    "escalate",
+    "ask the planner, this is unexpected"
+   ],
+   [
+    "none",
+    "do nothing: the judgment does not call for any of these actions, or is unclear"
+   ]
+  ],
+  "choice": "click_ok",
+  "probabilities": {
+   "click_ok": 0.497,
+   "click_cancel": 0.2459,
+   "escalate": 0.1275,
+   "none": 0.1297
+  }
+ }
+]

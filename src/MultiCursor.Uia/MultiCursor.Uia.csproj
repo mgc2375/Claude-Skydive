@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Windows UI Automation events (windows, menus, focus, field values) as they happen.
+       Separate from the daemon because UI Automation comes with WPF, whose names clash with
+       Windows Forms. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <RootNamespace>MultiCursor.Uia</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\MultiCursor.Core\MultiCursor.Core.csproj" />
+  </ItemGroup>
+</Project>

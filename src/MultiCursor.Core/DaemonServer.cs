@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using MultiCursor.Board;
 
 namespace MultiCursor;
 
@@ -28,6 +29,9 @@ public sealed class DaemonServer : IDisposable
 
     private readonly Action<string> _info;
     private readonly Action<string> _error;
+
+    /// <summary>The live pipeline (eyes, job board, folder), when it is running.</summary>
+    public LiveServices? Live { get; set; }
 
     public DaemonServer(Arbiter arbiter, Func<CaptureRequest, Shot> capture, Func<List<RectPx>> monitors,
         Action<string>? info = null, Action<string>? error = null)
@@ -96,6 +100,7 @@ public sealed class DaemonServer : IDisposable
     private async Task Serve(TcpClient client)
     {
         int? cursor = null;
+        var look = new LookState();
         try
         {
             client.NoDelay = true;
@@ -114,7 +119,7 @@ public sealed class DaemonServer : IDisposable
                         await Framing.WriteAsync(stream, Json.Serialize(Response.Failure(request.Id, ErrorCodes.Unauthorized, "Wrong token.")), _cts.Token);
                         break;
                     }
-                    (response, cursor) = await Handle(request, cursor);
+                    (response, cursor) = await Handle(request, cursor, look);
                 }
                 catch (GestureException ex) { response = Response.Failure(request?.Id ?? 0, ex.Code, ex.Message); }
                 catch (JsonException ex) { response = Response.Failure(request?.Id ?? 0, ErrorCodes.BadRequest, ex.Message); }
@@ -141,7 +146,7 @@ public sealed class DaemonServer : IDisposable
         }
     }
 
-    private async Task<(Response, int?)> Handle(Request r, int? cursor)
+    private async Task<(Response, int?)> Handle(Request r, int? cursor, LookState look)
     {
         T Params<T>() where T : new() => r.Params is null ? new T() : r.Params.Deserialize<T>(Json.Options) ?? new T();
 
@@ -212,6 +217,13 @@ public sealed class DaemonServer : IDisposable
                     Cursors = _arbiter.List().ToList(), Paused = _arbiter.PauseReason,
                 }), cursor);
             }
+
+            case var m when LiveApi.IsUi(m):
+                return (Response.Success(r.Id, await LiveApi.HandleUi(Live?.Access ?? _arbiter.Access?.Reader, m, r.Params, _cts.Token)), cursor);
+
+            case var m when LiveMethods.All.Contains(m):
+                if (Live is null) throw new GestureException(ErrorCodes.UnknownMethod, "The live pipeline is not running in this daemon.");
+                return (Response.Success(r.Id, await LiveApi.Handle(Live, _arbiter, m, r.Params, look, _cts.Token)), cursor);
 
             default:
                 return (Response.Failure(r.Id, ErrorCodes.UnknownMethod, $"Unknown method '{r.Method}'."), cursor);

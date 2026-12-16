@@ -22,6 +22,16 @@ public sealed record ArbiterOptions
     public TimeSpan HumanGrace { get; init; } = TimeSpan.FromSeconds(2);
 }
 
+/// <summary>
+/// How a cursor's input reaches apps. Real: Windows' one shared cursor, gestures take turns. Direct:
+/// posted straight to the target window with a per-hand context (mchook.dll), no turns, no shared
+/// cursor. Concurrent: direct, and the app runs the handler on a worker thread at the same time as
+/// anything else. Access: through the app's accessibility layer only (a click presses the control,
+/// typing sets the field), no pointer at all. Auto: direct where the target allows it, then the
+/// accessibility layer, otherwise real.
+/// </summary>
+public enum InputRoute { Real, Auto, Direct, Concurrent, Access }
+
 public sealed record CursorInfo(int Id, string Name, string Color, PointPx Position, Buttons Held, int Queued, bool Acting);
 
 public sealed record GestureResult(int Cursor, string Gesture, PointPx Position, Buttons Held, long WaitedMs, long RanMs);
@@ -45,6 +55,30 @@ public sealed class Arbiter : IDisposable
         { "#E5484D", "#3E63DD", "#30A46C", "#F76B15", "#8E4EC6", "#12A594", "#D6409F", "#FFC53D" };
 
     private readonly IInputBackend _backend;
+    private readonly Dictionary<int, InputRoute> _routes = new();
+
+    /// <summary>Direct input (posted messages + in-app contexts); null where it is not available.</summary>
+    public Direct.DirectInput? Direct { get; set; }
+    public InputRoute DefaultRoute { get; set; } = InputRoute.Real;
+
+    /// <summary>The accessibility layer, for ui gestures and as a fallback route; null where it is not available.</summary>
+    public Access.AccessInput? Access { get; set; }
+
+    /// <summary>Local sight (text and image targets); null where it is not available.</summary>
+    public Sight.Finder? Finder
+    {
+        get => _finder;
+        set
+        {
+            _finder = value;
+            if (Direct is not null) Direct.Resolve = value is null ? null : (g, ct) => Sight.Targets.ResolveAsync(g, value, ct);
+        }
+    }
+    private Sight.Finder? _finder;
+
+    public void SetRoute(int cursor, InputRoute route) { lock (_lock) _routes[cursor] = route; }
+
+    public InputRoute RouteOf(int cursor) { lock (_lock) return _routes.TryGetValue(cursor, out var r) ? r : DefaultRoute; }
     private readonly ArbiterOptions _o;
     private readonly object _lock = new();
     private readonly Dictionary<int, CursorState> _cursors = new();
@@ -179,11 +213,32 @@ public sealed class Arbiter : IDisposable
 
     // ------------------------------------------------------------------ gestures
 
-    public Task<GestureResult> RunAsync(int cursor, Gesture gesture, CancellationToken ct = default)
+    public Task<GestureResult> RunAsync(int cursor, Gesture gesture, CancellationToken ct = default) =>
+        RunAsync(cursor, gesture, null, ct);
+
+    /// <summary>Run a gesture, by the given route (or the cursor's own).</summary>
+    public Task<GestureResult> RunAsync(int cursor, Gesture gesture, InputRoute? route, CancellationToken ct = default)
     {
         Validate(gesture);
         if (gesture is WaitGesture)
             throw new GestureException(ErrorCodes.BadRequest, "wait is only a sequence step.");
+        var r = route ?? RouteOf(cursor);
+        if (gesture is UiGesture ui) return RunAccessAsync(cursor, ui, ui, ct);
+        if (gesture is SequenceGesture { Parallel: true } together) return RunTogetherAsync(cursor, together, ct);
+        if (gesture is SequenceGesture mixed && mixed.Steps.Any(st => st is UiGesture)) return RunMixedAsync(cursor, mixed, r, ct);
+        if (r == InputRoute.Access)
+        {
+            var means = MultiCursor.Access.AccessInput.Translate(gesture)
+                ?? throw new GestureException(ErrorCodes.BadRequest, $"{gesture.Describe} has no accessibility equivalent (only a left click and typing into a field do); use another route.");
+            return RunAccessAsync(cursor, means, gesture, ct);
+        }
+        if (r != InputRoute.Real && Direct is not null && gesture.UsesInput && MultiCursor.Direct.DirectInput.Handles(gesture))
+        {
+            if (Direct.Resolve is null && _finder is not null) Direct.Resolve = (g, c) => Sight.Targets.ResolveAsync(g, _finder, c);
+            return RunDirectAsync(cursor, gesture, r, ct);
+        }
+        // A single gesture with targets is resolved before it queues; sequence steps as they run.
+        if (gesture is not SequenceGesture && Sight.Targets.Has(gesture)) return ResolveThenEnqueue(cursor, gesture, ct);
         if (gesture is SequenceGesture { Atomic: false } loose) return RunStepsAsync(cursor, loose, ct);
         return Enqueue(cursor, gesture, ct);
     }
@@ -210,6 +265,175 @@ public sealed class Arbiter : IDisposable
         }
         var c = Get(cursor) ?? throw new GestureException(ErrorCodes.NoCursor, "The cursor was released.");
         return new GestureResult(cursor, seq.Describe, c.Position, c.Held, waited, sw.ElapsedMilliseconds);
+    }
+
+    /// <summary>
+    /// A sequence with ui steps: each step by its own route, in order. Ui steps need no turn; the
+    /// pointer and keyboard steps around them take theirs.
+    /// </summary>
+    private async Task<GestureResult> RunMixedAsync(int cursor, SequenceGesture seq, InputRoute route, CancellationToken ct)
+    {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        long waited = 0;
+        for (var i = 0; i < seq.Steps.Count; i++)
+        {
+            var step = seq.Steps[i];
+            try
+            {
+                if (step is WaitGesture w) { await Task.Delay(w.Ms, ct).ConfigureAwait(false); continue; }
+                waited += (await RunAsync(cursor, step, route, ct).ConfigureAwait(false)).WaitedMs;
+            }
+            catch (GestureException ex)
+            {
+                throw new GestureException(ex.Code, StepFailure(i, step, ex.Message));
+            }
+        }
+        var c = Get(cursor) ?? throw new GestureException(ErrorCodes.NoCursor, "The cursor was released.");
+        return new GestureResult(cursor, seq.Describe, c.Position, c.Held, waited, sw.ElapsedMilliseconds);
+    }
+
+    /// <summary>
+    /// Ui steps all at once (filling a form, ticking a column of boxes). Every step is tried; the
+    /// reply says which failed, so the others are not lost to one bad name.
+    /// </summary>
+    private async Task<GestureResult> RunTogetherAsync(int cursor, SequenceGesture seq, CancellationToken ct)
+    {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var runs = seq.Steps.Select(st => RunAccessAsync(cursor, (UiGesture)st, st, ct)).ToList();
+        try { await Task.WhenAll(runs).ConfigureAwait(false); }
+        catch { /* each is reported below */ }
+        var failed = runs.Select((t, i) => (t, i)).Where(x => !x.t.IsCompletedSuccessfully).ToList();
+        if (failed.Count > 0)
+        {
+            ct.ThrowIfCancellationRequested();
+            var why = failed.Select(x => $"step {x.i + 1} ({seq.Steps[x.i].Describe}): {x.t.Exception?.GetBaseException().Message}");
+            throw new GestureException(failed.Any(x => x.t.Exception?.GetBaseException() is GestureException { Code: ErrorCodes.Paused }) ? ErrorCodes.Paused : ErrorCodes.Failed,
+                $"{failed.Count} of {runs.Count} failed - {string.Join("; ", why)}. The other {runs.Count - failed.Count} were done.");
+        }
+        var c = Get(cursor) ?? throw new GestureException(ErrorCodes.NoCursor, "The cursor was released.");
+        return new GestureResult(cursor, $"{seq.Describe} (accessibility)", c.Position, c.Held, runs.Max(t => t.Result.WaitedMs), sw.ElapsedMilliseconds);
+    }
+
+    /// <summary>Wait while paused or a person is at the mouse; the waited milliseconds.</summary>
+    private async Task<long> WaitForGoAsync(CancellationToken ct)
+    {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var deadline = DateTime.UtcNow + _o.QueueTimeout;
+        while (true)
+        {
+            string? why;
+            lock (_lock) why = _pauseReason is { } pr ? $"Paused: {pr}." : DateTime.UtcNow < _humanUntil ? "A person is using the mouse or keyboard." : null;
+            if (why is null) return sw.ElapsedMilliseconds;
+            if (DateTime.UtcNow > deadline) throw new GestureException(ErrorCodes.Paused, $"{why} Waited {(int)_o.QueueTimeout.TotalSeconds} s; nothing was done.");
+            await Task.Delay(20, ct).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// Through the accessibility layer: no queue, no turns, no pointer. Pauses still hold it, so the
+    /// hotkeys stop it like everything else.
+    /// </summary>
+    private async Task<GestureResult> RunAccessAsync(int cursor, UiGesture ui, Gesture asked, CancellationToken ct)
+    {
+        var access = Access ?? throw new GestureException(ErrorCodes.Failed, "this PC has no accessibility layer running, so ui actions are not available.");
+        CursorState c;
+        lock (_lock)
+        {
+            if (!_cursors.TryGetValue(cursor, out c!))
+                throw new GestureException(ErrorCodes.NoCursor, $"No cursor {cursor}; acquire one first.");
+        }
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var waited = await WaitForGoAsync(ct).ConfigureAwait(false);
+        Access.UiElement after;
+        try
+        {
+            lock (_lock) { c.Queued++; _acting = c.Id; }
+            RaiseChanged();
+            after = await access.RunAsync(ui, ct).ConfigureAwait(false);
+        }
+        catch (MultiCursor.Access.NotAccessibleException ex)
+        {
+            throw new GestureException(ErrorCodes.Failed, $"Accessibility could not do this: {ex.Message} Nothing was done.");
+        }
+        finally
+        {
+            lock (_lock) { if (c.Queued > 0) c.Queued--; if (_acting == c.Id) _acting = null; }
+        }
+        lock (_lock) c.Position = after.Center ?? c.Position;
+        RaiseChanged();
+        var what = ReferenceEquals(asked, ui) ? ui.Describe : $"{asked.Describe} as {ui.Describe}";
+        return new GestureResult(cursor, $"{what} (accessibility: {after.Describe}{(after.Value is { } v && ui.Action is MultiCursor.Access.UiAction.SetValue or MultiCursor.Access.UiAction.SetRange ? $" now '{(v.Length > 40 ? v[..40] + "..." : v)}'" : "")})",
+            c.Position, c.Held, waited, sw.ElapsedMilliseconds - waited);
+    }
+
+    /// <summary>
+    /// Direct input: no queue, no turns. Hands run at the same time; only pauses (a person at the
+    /// mouse, the hotkeys) hold them. Auto falls back to the shared cursor when the target cannot
+    /// take direct input.
+    /// </summary>
+    private async Task<GestureResult> RunDirectAsync(int cursor, Gesture gesture, InputRoute route, CancellationToken ct)
+    {
+        CursorState c;
+        lock (_lock)
+        {
+            if (!_cursors.TryGetValue(cursor, out c!))
+                throw new GestureException(ErrorCodes.NoCursor, $"No cursor {cursor}; acquire one first.");
+        }
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var waited = await WaitForGoAsync(ct).ConfigureAwait(false);
+        try
+        {
+            lock (_lock) { c.Queued++; _acting = c.Id; }
+            RaiseChanged();
+            await Direct!.RunAsync(cursor, gesture, route == InputRoute.Concurrent, ct).ConfigureAwait(false);
+        }
+        catch (MultiCursor.Direct.NotDirectException ex)
+        {
+            if (route != InputRoute.Auto)
+                throw new GestureException(ErrorCodes.Failed, $"Direct input could not do this: {ex.Message}");
+            lock (_lock) c.Queued--;
+            // The window will not take posted input (another user's, elevated, 32-bit...): its
+            // accessibility layer often still answers, and still needs no turn.
+            if (Access is not null && MultiCursor.Access.AccessInput.Translate(gesture) is { } means)
+            {
+                try { return await RunAccessAsync(cursor, means, gesture, ct).ConfigureAwait(false); }
+                catch (GestureException) { /* not that way either: take a turn on the real pointer */ }
+            }
+            return await Enqueue(cursor, gesture, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            lock (_lock) { if (c.Queued > 0) c.Queued--; if (_acting == c.Id) _acting = null; }
+        }
+        lock (_lock) c.Position = EndPoint(gesture) ?? c.Position;
+        RaiseChanged();
+        return new GestureResult(cursor, gesture.Describe + " (direct)", c.Position, c.Held, waited, sw.ElapsedMilliseconds - waited);
+    }
+
+    private static PointPx? EndPoint(Gesture g) => g switch
+    {
+        ClickGesture c => new PointPx(c.X, c.Y),
+        PressGesture p => new PointPx(p.X, p.Y),
+        ReleaseGesture { X: { } x, Y: { } y } => new PointPx(x, y),
+        DragGesture d => new PointPx(d.Path[^1][0], d.Path[^1][1]),
+        ScrollGesture s => new PointPx(s.X, s.Y),
+        HoverGesture h => new PointPx(h.X, h.Y),
+        SequenceGesture q => q.Steps.Select(EndPoint).LastOrDefault(p => p is not null),
+        _ => null,
+    };
+
+    private async Task<GestureResult> ResolveThenEnqueue(int cursor, Gesture gesture, CancellationToken ct)
+    {
+        if (_finder is null) throw new GestureException(ErrorCodes.Failed, "this PC has no local sight, so text and image targets are not available.");
+        var concrete = await Sight.Targets.ResolveAsync(gesture, _finder, ct).ConfigureAwait(false);
+        return await Enqueue(cursor, concrete, ct).ConfigureAwait(false);
+    }
+
+    private Gesture ResolveNow(Gesture g)
+    {
+        if (!Sight.Targets.Has(g)) return g;
+        if (_finder is null) throw new GestureException(ErrorCodes.Failed, "this PC has no local sight, so text and image targets are not available.");
+        return Sight.Targets.ResolveAsync(g, _finder, CancellationToken.None).GetAwaiter().GetResult();
     }
 
     private static string StepFailure(int index, Gesture step, string message) =>
@@ -268,8 +492,14 @@ public sealed class Arbiter : IDisposable
             switch (g)
             {
                 case MoveGesture m: Point(m.X, m.Y, "move"); break;
+                case UiGesture u:
+                    if (u.Element is null && (u.X is null || u.Y is null)) throw new GestureException(ErrorCodes.BadRequest, "a ui action needs element (which control) or x and y.");
+                    if (u.Element is null) Point(u.X!.Value, u.Y!.Value, "ui action");
+                    if (u.Action is MultiCursor.Access.UiAction.SetValue or MultiCursor.Access.UiAction.SetRange && u.Value is null)
+                        throw new GestureException(ErrorCodes.BadRequest, $"{MultiCursor.Access.UiElement.Wire(u.Action)} needs value.");
+                    break;
                 case ClickGesture c:
-                    Point(c.X, c.Y, "click");
+                    if (c.Target is null) Point(c.X, c.Y, "click");
                     if (c.Count is < 1 or > 3) throw new GestureException(ErrorCodes.BadRequest, "count must be 1, 2 or 3.");
                     Keys.ParseModifiers(c.Modifiers);
                     break;
@@ -279,7 +509,8 @@ public sealed class Arbiter : IDisposable
                     if (r.X is { } rx) Point(rx, r.Y!.Value, "release");
                     break;
                 case DragGesture d:
-                    if (d.Path.Count < 2) throw new GestureException(ErrorCodes.BadRequest, "a drag needs at least two points.");
+                    if (d.Path.Count + (d.From is not null && d.Path.Count == 0 ? 1 : 0) + (d.To is not null && d.Path.Count < 2 ? 1 : 0) < 2)
+                        throw new GestureException(ErrorCodes.BadRequest, "a drag needs at least two points (or from/to targets).");
                     if (d.Path.Count > 500) throw new GestureException(ErrorCodes.BadRequest, "a drag can have at most 500 points.");
                     foreach (var pt in d.Path)
                     {
@@ -289,13 +520,13 @@ public sealed class Arbiter : IDisposable
                     Keys.ParseModifiers(d.Modifiers);
                     break;
                 case ScrollGesture s:
-                    Point(s.X, s.Y, "scroll");
+                    if (s.Target is null) Point(s.X, s.Y, "scroll");
                     if (s.Dx == 0 && s.Dy == 0) throw new GestureException(ErrorCodes.BadRequest, "scroll by at least one notch.");
                     if (Math.Abs(s.Dx) > 50 || Math.Abs(s.Dy) > 50) throw new GestureException(ErrorCodes.BadRequest, "scroll at most 50 notches at a time.");
                     Keys.ParseModifiers(s.Modifiers);
                     break;
                 case HoverGesture h:
-                    Point(h.X, h.Y, "hover");
+                    if (h.Target is null) Point(h.X, h.Y, "hover");
                     if (h.DwellMs is < 0 or > 10_000) throw new GestureException(ErrorCodes.BadRequest, "dwell_ms must be 0-10000.");
                     break;
                 case TypeGesture t:
@@ -313,6 +544,8 @@ public sealed class Arbiter : IDisposable
                     break;
                 case SequenceGesture seq:
                     if (seq.Steps.Count is 0 or > 100) throw new GestureException(ErrorCodes.BadRequest, "a sequence has 1-100 steps.");
+                    if (seq.Parallel && seq.Steps.Any(st => st is not UiGesture))
+                        throw new GestureException(ErrorCodes.BadRequest, "only ui steps can run all at once (pointer and keyboard steps take turns).");
                     for (var i = 0; i < seq.Steps.Count; i++)
                     {
                         var step = seq.Steps[i];
@@ -446,7 +679,7 @@ public sealed class Arbiter : IDisposable
                 try
                 {
                     if (i > 0) Sleep(_o.SettleMs);
-                    RunOne(c, seq.Steps[i]);
+                    RunOne(c, ResolveNow(seq.Steps[i]));
                 }
                 catch (GestureException ex) { throw new GestureException(ex.Code, StepFailure(i, seq.Steps[i], ex.Message)); }
                 catch (Exception ex) when (ex is not GestureException) { throw new GestureException(ErrorCodes.Internal, StepFailure(i, seq.Steps[i], ex.Message)); }

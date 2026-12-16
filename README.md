@@ -1,11 +1,30 @@
 # multi-cursor
 
-Several independent mouse cursors on one Windows desktop, so several Claude agents can work
-live at the same time. Each one sees the screen, moves its own cursor and clicks, drags and types.
+Claude works a Windows desktop live, with the seeing and thinking separate from the doing:
 
-> **Status: v0.1, not yet run on Windows.** The scheduler, server and agent tools are tested off
-> Windows with a fake input backend (41 tests). The driver is compiled in CI. The daemon, overlay
-> and driver have not been run on a real machine yet. Test on a machine you can reboot.
+* **Eyes** (local, ~15 frames/s): watch the whole screen. They track exactly which areas changed and
+  when they settled, and record Windows UI events (windows, dialogs, menus, focus, field values)
+  as they happen.
+* **Brains** (Claude, one or more): look and judge. Each look is a compressed clip, built like a
+  video encoder: the still screen at low resolution, sharp close-ups of what changed, and the
+  events. Brains post jobs ("door D-14 needs FD30S: set its fire rating") with the candidate
+  actions.
+* **Decision model** (Laya, local, no Python): picks the action for each job, or none. If it is
+  unsure, or the action is destructive and it is not sure enough, the job goes back to a brain.
+* **Hands** (several mice): free hands carry out jobs in parallel. Each action runs as one
+  uninterrupted gesture and is checked before any button goes down.
+* **Live folder** (`%LOCALAPPDATA%\MultiCursor\live`): `state.md`, `events.jsonl`, `clips/`,
+  `jobs/results/`. A brain can also post jobs by dropping JSON into `jobs/inbox/`.
+
+> **Status: not yet run on Windows.** What is tested off Windows:
+> * The scheduler, eyes, clip packing, job board, playbooks, direct input, local sight, recovery,
+>   routines, live folder, server and the agent and brain tools, plus a benchmark: 84 tests, with
+>   fake or simulated screens, apps and hands.
+> * The native decision model matches the Python Laya reference on real model weights (4 parity
+>   tests).
+>
+> Screen capture, UI events, the overlay and the driver are compiled in CI but not run. Test on a
+> machine you can reboot.
 
 ## How it works
 
@@ -44,6 +63,35 @@ live at the same time. Each one sees the screen, moves its own cursor and clicks
 * **Ctrl+Alt+Shift+X** is the emergency stop: drops every queued action, releases every held button and pauses.
 * The tray menu has the same controls.
 
+## The decision model
+
+[Laya](https://huggingface.co/convaiinnovations/laya) (Apache-2.0) is a 421M-parameter encoder.
+It answers "which of these options?" in one forward pass, without generating text. Nothing in it
+runs Python on the PC:
+* **Text preparation:** the official .NET Laya port (tokenizer, question layout, calibration).
+* **The model:** ONNX Runtime, at full precision, on the GPU through DirectML or on the CPU.
+* **Without the ONNX files:** the pure-C# Laya engine runs the model instead. It gives the same
+  answers, more slowly.
+
+The daemon downloads the checkpoint on first start (about 843 MB). The ONNX files come from the
+`laya-onnx` CI workflow; install them with `scripts\install-models.ps1 -Zip laya-onnx.zip`.
+
+Measured on a 4-core cloud VM, per decision:
+
+| Engine | Time | Result |
+|---|---|---|
+| Python | 350–420 ms | the reference |
+| ONNX fp32 | 400–450 ms | identical |
+| Pure C# | 550–700 ms | identical |
+
+Decisions that become ready together share one pass: 6 took 1.5 s, about 250 ms each.
+
+int8 is not used. It was about 3x faster, but it changed decisions with high confidence, on the CI
+runner and here. If an int8 file is installed, the daemon checks it against the exact model on that
+PC and ignores it if they disagree. GPU timings have not been measured.
+
+See `tools/laya-export/README.md`.
+
 ## Speed
 
 Most of an agent's time goes on model round trips, not input. So:
@@ -80,6 +128,101 @@ The driver is test-signed, so Windows only loads it with test signing on, and th
 Boot off. Shipping it signed for normal machines needs an EV certificate and Microsoft attestation
 signing. `uninstall-driver.ps1` removes it.
 
+## Parallel clicks: hands that skip Windows' single cursor
+
+Windows merges every mouse into one cursor before any app sees a click. In win32k, every mouse
+updates the same `gpsi->ptCursor` and `gafAsyncKeyState`. Every app thread's queue also keeps
+exactly one capture, one double-click memory and one button state. So, through the normal path,
+hands can only take turns. Direct input goes around all of it:
+
+1. **Straight to the window.** Each hand posts its own mouse and keyboard messages to the exact
+   control under its point. Nothing goes through the shared cursor, routing or move-merging.
+2. **A context inside the app.** `mchook.dll` is loaded into the app with a `WH_GETMESSAGE` hook.
+   Each hand's message is preceded by a context message: which hand, where it is, what it holds.
+   While that message is handled, the hook answers the app's own questions from that hand:
+   * `GetCursorPos`, `GetMessagePos`
+   * `GetKeyState` and `GetAsyncKeyState`, for buttons and Shift/Ctrl/Alt
+   * `Get/Set/ReleaseCapture`, with one virtual capture per hand
+
+   Hands drag different controls, or type into different fields, in the same window at the same
+   time. Neither disturbs the other or your real mouse.
+3. **Concurrent mode (opt-in, per job).** The hook hands the message to a worker thread that calls
+   the window procedure directly, so handlers run at the same time. This only suits apps whose code
+   tolerates it; others may crash.
+
+`--input auto` (default for hands) uses direct input where the target allows it. It falls back to
+the shared cursor on title bars and frames, in 32-bit apps, and in apps running as administrator
+when the daemon is not. Jobs can set `input: direct | concurrent | real`.
+
+Tested off Windows against a simulated app that follows the same rules: two hands drag two
+sliders in one window at once, and two hands type into two fields at once. The DLL itself only
+runs on Windows; it is compiled in CI.
+
+## Local sight, recovery, routines
+
+**Local sight.** The hands read the screen themselves:
+* text, through Windows' built-in OCR
+* remembered images (an icon or button a brain marked once), by template matching
+
+Steps can aim at them (`target_text`, `target_image`, `focus_text`) instead of coordinates; the
+target is found when the step runs. Conditions can wait until text or an image is `seen` or `gone`.
+That covers canvases with no UI events, such as Revit's view. `read_text` returns an area's text as
+text, which is far cheaper for a brain than an image. Text is read again only after the eyes saw
+that area change.
+
+**Recovery.** When a playbook's expectation fails, the PC tries to deal with it before giving up:
+* It reads the dialog that appeared: title, text and buttons.
+* The decision model chooses: accept, dismiss, wait or retry. Accept and dismiss click the
+  dialog's own button when it was read, otherwise Enter or Escape.
+* "ask", an unsure decision, or an accept on a message about deleting or replacing goes back to
+  the brain.
+* At most two recoveries per playbook.
+* `watch_dialogs` reacts to any new window straight away, for a hand working alone.
+
+**Routines.** A playbook option with `save_as` is kept when it succeeds, including its
+`{{placeholders}}`. Later a brain uses it as `routine` with `args`: no playbook to write, no turns.
+Routines persist in `live/routines/` with use and success counts.
+
+**Learning log.** `live/learning/decisions.jsonl` records every decision the model made and how the
+job ended. `tools/laya-export/learning_to_rows.py` turns it into training rows, so the model can be
+fine-tuned on this PC's own work offline.
+
+## Speed: few brain turns
+
+Claude takes a few seconds per turn, and nothing here can change that. So the design is about needing
+as few turns as possible:
+
+* **Playbooks.** A job's action can be a short plan: do, wait for what should happen, branch on what
+  does happen, let the decision model choose a branch, or hand back (`ask`) when something is
+  unexpected. It runs locally at screen speed.
+* **Pre-posted jobs.** A job with `when` waits for its situation (a dialog, a value) and fires the
+  moment it appears.
+* **Parallel hands.** Independent jobs run at once. A `lane` keeps one window's jobs in order.
+* **Several brains.** Each brain posts its own jobs, and its looks report only those.
+* **Cheap looks.** No image when nothing changed since your last look.
+
+Benchmark on a simulated desktop (`BenchmarkTests`). Task: change Width to 926 in 6 dialogs. Each
+dialog opens 200 ms after its button is clicked and closes 100 ms after OK. A brain turn is counted
+as 3 s.
+
+| Approach | Brain turns | Local time | Total |
+|---|---|---|---|
+| One action per turn (classic computer use) | 30 | 2.6 s | ~93 s |
+| Playbooks + 4 hands | 3 | 1.0 s | ~10 s (9.3x) |
+
+A playbook noticed its dialog opening within one frame. A pre-posted job opened, filled and closed a
+dialog 610 ms after being posted, of which 250 ms was the dialog's own delay. These are simulated
+apps; the real numbers come from running it on Windows.
+
+## Brain tools (MCP)
+
+* `look(until?, timeout_ms?, budget_tokens?, image?)`: the clip since your last look (text only if nothing changed), plus events and your finished jobs.
+* `post_jobs(jobs)`: returns at once. Each job has:
+  * a judgment and options, where each option is `steps` or a `playbook`
+  * `when`, `after`, `lane`, `expect`, `destructive` and `direct`, as needed
+* `jobs()`, `cancel_jobs(ids)`.
+* The direct cursor tools (`cursor_*`) still work. A brain only takes a cursor slot if it uses them.
+
 ## Connect agents
 
 Each agent launches its own `multicursor-mcp.exe` with a different name.
@@ -102,6 +245,8 @@ Optional `MULTI_CURSOR_COLOR` (e.g. `#3E63DD`). Start `multicursord.exe` before 
 
 ```
 multicursord.exe [--backend auto|driver|sendinput] [--cursors N] [--hide-markers-in-screenshots]
+                 [--hands N] [--fps N] [--live-dir DIR] [--laya DIR] [--no-laya] [--no-live]
+                 [--input auto|direct|concurrent|real]
 ```
 
 * `--cursors` sets the cursor count for the SendInput backend; the driver backend uses the driver's count.
@@ -124,3 +269,64 @@ msbuild driver\MultiCursorVhf.vcxproj /p:Configuration=Release /p:Platform=x64  
 * Windows has one keyboard focus and one foreground window. `cursor_type` and `cursor_keys` take a focus point so the click and the typing happen together.
 * An application that runs one command at a time (Revit, AutoCAD) still runs one command at a time. Two agents in one Revit take turns between gestures, and one agent's half-finished command is another agent's context.
 * Input into an elevated window needs the daemon to run elevated too (Windows UIPI).
+
+## First run on a new PC: the self test
+
+```
+multicursord --selftest
+```
+
+It opens a small test window and, in about 20 seconds, checks the things that only Windows can show:
+the hook DLL loads, two hands drag two sliders in the same window at the same time, two hands type
+into two fields at the same time, a real-cursor click lands, text reading (OCR) and image matching
+work, the accessibility layer presses a button and sets a field, and the screen grabber keeps up. Leave the mouse alone while it runs. It prints PASS/FAIL per
+check and saves the result to `selftest.txt` next to the daemon's other files.
+
+## The accessibility layer (a dependency, not the main path)
+
+The mice and the direct input path do the work. Underneath them sits the apps' own accessibility
+layer (Windows UI Automation), used for what it is good at:
+
+- **Reading controls as text**: `ui_tree`, `ui_find`, `ui_at` give exact names, values and states
+  (ticked, selected, open, disabled) with no image and no OCR. `look` also reports which control has
+  keyboard focus.
+- **Acting with no pointer**: a step with action `ui` (or the `ui_do` tool) presses a button, ticks a
+  box, picks an item, opens a node, or sets a field's text or a slider's number through the app itself.
+  It needs no pointer, no focus and no turn, so any number of hands can do it at once. Pauses and the
+  emergency-stop hotkey still stop it.
+- **Aiming**: any click, hover, scroll, type or keys step can name a control with `element` instead
+  of x/y or text. The PC takes its exact bounds when the step runs.
+- **Fallback**: on the `auto` route, a window that refuses direct input (elevated, 32-bit) gets the
+  click or typing through accessibility before falling back to the shared real cursor.
+- **Waiting on controls**: a `control` condition waits until a control, asked of the app, is in a
+  state: enabled, holding a value (`value_equals` / `value_contains`), ticked, selected, open, or gone.
+  It works in `look`'s `until`, playbook waits, `when` and `expect`.
+- **Whole forms at once**: a sequence (or job option) with `parallel: true` runs all its ui steps at
+  the same time. A wrong name fails only that field, and the reply says which one.
+- **Recovery**: dialogs are read from the app's own description (exact message, exact buttons), and the
+  chosen button is pressed through the app with no pointer or focus. OCR is used only when the app
+  describes nothing.
+
+Apps that draw their own content (CAD canvases, game views) describe little or nothing there. The mice
+work there as before. Turn the layer off with `--no-access`; force it for hands with `--input access`.
+
+## Several brains as a team
+
+One Claude leads, others help, and the hands are shared between them.
+
+- **Lead**: `team_plan` splits the work into areas: a part of the screen, a window, a lane, or a list
+  of items (levels, rooms, sheets). It writes a ready-made brief per helper. Start one helper agent per
+  brief, all at once, from the same Claude session (no extra setup). Separate Claude windows can join
+  too.
+- **Helpers** pass their own `brain` name on every call. Each one `team_claim`s an area, looks at only
+  that area (`look` with `area`), posts jobs, and finishes with `team_done` (done, or blocked with why).
+  Then it takes the next open area until none are left.
+- **No treading on each other**: a job that touches an area another brain has is refused, with the
+  reason, and the poster leaves a `team_note` instead. Jobs inside your own area run one at a time in
+  its lane.
+- **Notes**: notes go to everyone, to a named brain, or to whoever has an area. They appear in that
+  brain's next look.
+- **Fair hands**: between jobs of equal priority, hands go first to the brain using the fewest right
+  now, then to the one served longest ago, so one busy brain cannot starve the rest. `priority` (10 =
+  urgent) jumps the queue.
+- **Dropouts**: a helper that goes quiet for 3 minutes loses its area, and it opens again for others.

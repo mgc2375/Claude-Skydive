@@ -104,6 +104,8 @@ public sealed class EndToEndTests : IDisposable
         var r = await CursorTools.Click(b, 50, 50);
         Assert.NotEqual(true, r.IsError);
         Assert.Contains("1:up Left", _backend.Events);
+        // Its buttons go first (which is what unblocks b), the cursor itself a moment later.
+        for (var i = 0; i < 400 && _arbiter.List().Count > 1; i++) await Task.Delay(5);
         Assert.Single(_arbiter.List());
     }
 

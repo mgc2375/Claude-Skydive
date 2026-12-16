@@ -36,6 +36,7 @@ public static class ButtonsExt
 [JsonDerivedType(typeof(KeysGesture), "keys")]
 [JsonDerivedType(typeof(WaitGesture), "wait")]
 [JsonDerivedType(typeof(SequenceGesture), "sequence")]
+[JsonDerivedType(typeof(UiGesture), "ui")]
 public abstract class Gesture
 {
     /// <summary>False for gestures that only move the cursor's own on-screen marker.</summary>
@@ -56,6 +57,8 @@ public sealed class ClickGesture : Gesture
 {
     public int X { get; set; }
     public int Y { get; set; }
+    /// <summary>Click on text or a remembered image instead of X/Y; found on screen when the click runs.</summary>
+    public Sight.Target? Target { get; set; }
     public MouseButton Button { get; set; } = MouseButton.Left;
     /// <summary>1 = click, 2 = double click, 3 = triple click.</summary>
     public int Count { get; set; } = 1;
@@ -88,6 +91,9 @@ public sealed class DragGesture : Gesture
     public List<int[]> Path { get; set; } = new();
     public MouseButton Button { get; set; } = MouseButton.Left;
     public List<string>? Modifiers { get; set; }
+    /// <summary>Start / end the drag on text or a remembered image (replacing the path's first / last point).</summary>
+    public Sight.Target? From { get; set; }
+    public Sight.Target? To { get; set; }
     public override string Describe => $"drag {Button.ToString().ToLowerInvariant()} through {Path.Count} point(s)";
 }
 
@@ -95,6 +101,7 @@ public sealed class ScrollGesture : Gesture
 {
     public int X { get; set; }
     public int Y { get; set; }
+    public Sight.Target? Target { get; set; }
     /// <summary>Wheel notches: positive = away from the user (up).</summary>
     public int Dy { get; set; }
     /// <summary>Horizontal notches: positive = right.</summary>
@@ -108,6 +115,7 @@ public sealed class HoverGesture : Gesture
 {
     public int X { get; set; }
     public int Y { get; set; }
+    public Sight.Target? Target { get; set; }
     public int DwellMs { get; set; } = 500;
     public override string Describe => $"hover at ({X}, {Y}) for {DwellMs} ms";
 }
@@ -121,6 +129,8 @@ public sealed class TypeGesture : Gesture
     public string Text { get; set; } = "";
     public int? FocusX { get; set; }
     public int? FocusY { get; set; }
+    /// <summary>Click this text or image first, instead of focus_x/focus_y.</summary>
+    public Sight.Target? FocusTarget { get; set; }
     /// <summary>Send letters and digits as real key presses instead of Unicode characters (for keyboard shortcuts such as Revit's "WA").</summary>
     public bool AsKeys { get; set; }
     public override string Describe => $"type {Text.Length} character(s)" + (FocusX is null ? "" : $" into ({FocusX}, {FocusY})");
@@ -133,6 +143,7 @@ public sealed class KeysGesture : Gesture
     public int Repeat { get; set; } = 1;
     public int? FocusX { get; set; }
     public int? FocusY { get; set; }
+    public Sight.Target? FocusTarget { get; set; }
     public override string Describe => $"press {Combo}" + (Repeat > 1 ? $" x{Repeat}" : "");
 }
 
@@ -152,5 +163,33 @@ public sealed class SequenceGesture : Gesture
 {
     public List<Gesture> Steps { get; set; } = new();
     public bool Atomic { get; set; } = true;
-    public override string Describe => $"{(Atomic ? "atomic " : "")}sequence of {Steps.Count} step(s)";
+    /// <summary>All steps at the same time: only for ui steps (they need no pointer, so they cannot collide).</summary>
+    public bool Parallel { get; set; }
+    public override string Describe => Parallel ? $"{Steps.Count} control action(s) at once" : $"{(Atomic ? "atomic " : "")}sequence of {Steps.Count} step(s)";
+}
+
+/// <summary>
+/// Act on a control through the app's accessibility layer instead of the pointer: press a button,
+/// tick a box, pick a list item, open a tree node, set a field's text or a slider's number. Needs no
+/// pointer, no keyboard focus and no turn, so every hand can do this at once; the app does exactly
+/// what the control's own code does when used. The control is found by element (name, role, id)
+/// or as the one at x, y.
+/// </summary>
+public sealed class UiGesture : Gesture
+{
+    public Access.UiQuery? Element { get; set; }
+    /// <summary>Which match, 1 = first in reading order.</summary>
+    public int Occurrence { get; set; } = 1;
+    /// <summary>[x, y, width, height]: only controls inside.</summary>
+    public int[]? Region { get; set; }
+    public int? X { get; set; }
+    public int? Y { get; set; }
+    public Access.UiAction Action { get; set; } = Access.UiAction.Click;
+    /// <summary>Text for set_value, a number for set_range.</summary>
+    public string? Value { get; set; }
+    /// <summary>set_value adds to the end of what is there (as typing would) instead of replacing it.</summary>
+    public bool Append { get; set; }
+    public override string Describe =>
+        $"{Access.UiElement.Wire(Action)} {(Element is not null ? Element.Describe : $"the control at ({X}, {Y})")}" +
+        (Value is not null && Action is Access.UiAction.SetValue or Access.UiAction.SetRange ? $" to '{(Value.Length > 40 ? Value[..40] + "..." : Value)}'" : "");
 }
