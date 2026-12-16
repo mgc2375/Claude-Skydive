@@ -30,6 +30,11 @@ public class RecoveryTests
             Ocr.Lines = lines.Select(l => new TextHit(l.Text, l.Box)).ToList();
             Eyes.Add(UiKinds.WindowOpened, $"window opened: {title}", new[] { box }, new UiInfo(title, "Window", null, title, box, null));
         }
+        /// <summary>Wait until the hand has pressed ctrl+s (a fixed delay races a slow machine).</summary>
+        public async Task Saved()
+        {
+            for (var i = 0; i < 400 && !Backend.Events.Contains("key up 53"); i++) await Task.Delay(5);
+        }
         public void Dispose() => Arbiter.Dispose();
     }
 
@@ -50,7 +55,7 @@ public class RecoveryTests
         var seen = new List<string>();
         var runner = rig.Runner(r => { seen.Add(r.State); return r.Options.Any(o => o.Name == "accept") ? ("accept", 0.92) : ("none", 0.9); });
         var run = runner.RunAsync(rig.Hand, SaveThenWait(), "save the model", CancellationToken.None);
-        await Task.Delay(50);
+        await rig.Saved();
         rig.Dialog("Warning", new RectPx(900, 500, 600, 300),
             ("Elements were joined but are not touching.", new RectPx(920, 550, 500, 20)), ("OK", new RectPx(1300, 700, 60, 24)));
         // After the warning is accepted, the save finishes.
@@ -68,7 +73,7 @@ public class RecoveryTests
         using var rig = new Rig();
         var runner = rig.Runner(r => r.Options.Any(o => o.Name == "accept") ? ("accept", 0.8) : ("none", 0.9));
         var run = runner.RunAsync(rig.Hand, SaveThenWait(), "save the model", CancellationToken.None);
-        await Task.Delay(50);
+        await rig.Saved();
         rig.Dialog("Confirm", new RectPx(900, 500, 600, 300),
             ("The file already exists. Replace it?", new RectPx(920, 550, 500, 20)), ("Yes", new RectPx(1200, 700, 60, 24)), ("No", new RectPx(1300, 700, 60, 24)));
         var r = await run;
@@ -104,7 +109,7 @@ public class RecoveryTests
         var runner = rig.Runner(r => r.Options.Any(o => o.Name == "dismiss") ? ("dismiss", 0.95) : ("none", 0.9));
         var sw = System.Diagnostics.Stopwatch.StartNew();
         var run = runner.RunAsync(rig.Hand, SaveThenWait(timeoutMs: 5000, watch: true), "save the model", CancellationToken.None);
-        await Task.Delay(50);
+        await rig.Saved();
         rig.Dialog("Sign in", new RectPx(900, 500, 600, 300), ("Sign in to continue", new RectPx(920, 550, 300, 20)));
         _ = Task.Delay(300).ContinueWith(_ => rig.Eyes.Add(UiKinds.WindowOpened, "saved", ui: new UiInfo("Saved", "Window", null, "Saved", null, null)));
         var r = await run;

@@ -52,7 +52,8 @@ public class PlaybookTests
         };
 
         var run = runner.RunAsync(hand, Make(), "save", CancellationToken.None);
-        await Task.Delay(50);
+        // The warning appears once the click has happened (a fixed delay races a slow machine).
+        for (var i = 0; i < 400 && !b.Events.Any(e => e.Contains("up Left")); i++) await Task.Delay(5);
         hub.Add(UiKinds.WindowOpened, "warning", ui: new UiInfo("Warning", "Window", null, "Warning", null, null));
         var r = await run;
         Assert.Equal(JobState.Done, r.State);
