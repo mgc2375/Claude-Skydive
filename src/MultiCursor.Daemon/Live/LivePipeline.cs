@@ -67,7 +67,10 @@ internal sealed class LivePipeline : IDisposable
         arbiter.Finder = Finder;
         _sight = ocr is null ? $"images only ({ocrWhy})" : ocrWhy;
         Log.Info($"Local sight: {_sight}.");
-        Board = new BoardScheduler(arbiter, Hub, hands, _decider, context: Context);
+        Board = new BoardScheduler(arbiter, Hub, hands, _decider, context: Context)
+        {
+            Routines = new RoutineStore(Path.Combine(o.Folder, "routines")),
+        };
         Folder = new LiveFolder(o.Folder, Hub, Board, Summary);
         Services = new LiveServices
         {
@@ -141,6 +144,7 @@ internal sealed class LivePipeline : IDisposable
         sb.AppendLine($"- decision model: {Board.DeciderName}");
         sb.AppendLine($"- hands: {string.Join(", ", Board.Hands)}; paused: {_arbiter.PauseReason ?? "no"}");
         sb.AppendLine($"- eyes: {_fps} frames/s, last grab took {_eyes.LastGrabMs:0} ms");
+        sb.AppendLine($"- routines: {string.Join(", ", Board.Routines!.List().Select(r => $"{r.Name} ({r.Successes}/{r.Uses})"))}");
         sb.AppendLine($"- local sight: {_sight}; remembered images: {string.Join(", ", Finder.Templates())}");
         sb.AppendLine($"- hands' input: {(_direct is null ? "shared cursor only (mchook.dll missing)" : string.Join(", ", Board.Hands.Select(h => $"{h}={_arbiter.RouteOf(h).ToString().ToLowerInvariant()}")))}");
         sb.AppendLine();

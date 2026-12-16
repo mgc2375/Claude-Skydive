@@ -22,6 +22,17 @@ public sealed class Playbook
     public List<PlayStep> Steps { get; set; } = new();
     /// <summary>The whole playbook must finish within this.</summary>
     public int TimeoutMs { get; set; } = 60_000;
+    /// <summary>
+    /// When the screen surprises a wait (an unexpected dialog, or nothing happening), let the decision
+    /// model handle it - accept, dismiss, wait or retry - before giving up. At most MaxRecoveries times.
+    /// </summary>
+    public bool Recover { get; set; } = true;
+    public int MaxRecoveries { get; set; } = 2;
+    /// <summary>
+    /// React to any new window during a wait at once, instead of when the wait times out. Only for a hand
+    /// working alone: with several hands busy, another hand's dialog would look like a surprise to this one.
+    /// </summary>
+    public bool WatchDialogs { get; set; }
 }
 
 public sealed class PlayStep
@@ -106,6 +117,7 @@ public sealed class PlaybookRunner
     public async Task<PlaybookResult> RunAsync(int hand, Playbook p, string judgment, CancellationToken ct)
     {
         var trace = new List<string>();
+        string? lastRecoveryDetail = null;
         var index = p.Steps.Select((s, i) => (s.Id, i)).Where(x => x.Id is not null).ToDictionary(x => x.Id!, x => x.i);
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
         budget.CancelAfter(p.TimeoutMs);
@@ -113,6 +125,22 @@ public sealed class PlaybookRunner
         var since = DateTime.UtcNow;
         var sinceSeq = _eyes.LatestSeq;
         var at = 0;
+        var lastDo = -1;
+        var recoveries = 0;
+        var recovery = new Recovery(_arbiter, _eyes, _decider, _policy);
+
+        // A surprise during a wait: let recovery try; returns the step to continue at, or null to give up.
+        async Task<int?> Recover(string expected, int waitStep)
+        {
+            if (!p.Recover || recoveries >= p.MaxRecoveries) return null;
+            recoveries++;
+            var r = await recovery.TryAsync(hand, judgment, expected, sinceSeq, Route, budget.Token).ConfigureAwait(false);
+            trace.Add($"recovery: {r.Detail}");
+            if (r.Action == RecoveryAction.None) { lastRecoveryDetail = r.Detail; return null; }
+            since = DateTime.UtcNow;
+            sinceSeq = _eyes.LatestSeq;
+            return r.Action == RecoveryAction.Retry && lastDo >= 0 ? lastDo : waitStep;
+        }
         try
         {
             for (var executed = 0; executed < MaxStepsExecuted; executed++)
@@ -138,22 +166,38 @@ public sealed class PlaybookRunner
                     sinceSeq = _eyes.LatestSeq;
                     await _arbiter.RunAsync(hand, gesture, Route, budget.Token).ConfigureAwait(false);
                     trace.Add($"{name}: {gesture.Describe}");
+                    lastDo = at;
                     at++;
                 }
                 else if (step.Wait is { } conditions)
                 {
-                    var r = await _eyes.WaitAsync(conditions, TimeSpan.FromMilliseconds(step.TimeoutMs), since, sinceSeq, budget.Token).ConfigureAwait(false);
-                    if (r.Met) { trace.Add($"{name}: saw {r.Description} after {r.ElapsedMs} ms"); at++; }
+                    // An unexpected window opening is a surprise worth reacting to at once, not at the timeout.
+                    var watch = p.Recover && p.WatchDialogs ? conditions.Append(new UiCondition { Kind = UiKinds.WindowOpened }).ToList() : conditions;
+                    var r = await _eyes.WaitAsync(watch, TimeSpan.FromMilliseconds(step.TimeoutMs), since, sinceSeq, budget.Token).ConfigureAwait(false);
+                    var expected = string.Join(" or ", conditions.Select(c => c.Describe));
+                    if (r.Met && r.Index < conditions.Count) { trace.Add($"{name}: saw {r.Description} after {r.ElapsedMs} ms"); at++; }
                     else
                     {
-                        var next = Jump(step.Else, $"nothing of [{string.Join("; ", conditions.Select(c => c.Describe))}] within {step.TimeoutMs} ms");
-                        if (next is null) return new(JobState.Failed, Summary(trace, $"expected {string.Join(" or ", conditions.Select(c => c.Describe))}, but it did not happen"), trace);
+                        trace.Add($"{name}: " + (r.Met ? "an unexpected window opened" : $"nothing of [{expected}] within {step.TimeoutMs} ms"));
+                        if (await Recover(expected, at).ConfigureAwait(false) is { } resume) { at = resume; continue; }
+                        if (r.Met && step.Else is null)
+                            return new(JobState.NeedsBrain, Summary(trace, lastRecoveryDetail ?? $"an unexpected window opened while waiting for {expected}"), trace);
+                        var next = Jump(step.Else, "giving up on the wait");
+                        if (next is null) return new(lastRecoveryDetail is null ? JobState.Failed : JobState.NeedsBrain,
+                            Summary(trace, lastRecoveryDetail ?? $"expected {expected}, but it did not happen"), trace);
                         at = next.Value;
                     }
                 }
                 else if (step.When is { } branches)
                 {
                     var r = await _eyes.WaitAsync(branches.Select(b => b.If).ToList(), TimeSpan.FromMilliseconds(step.TimeoutMs), since, sinceSeq, budget.Token).ConfigureAwait(false);
+                    if (!r.Met && step.Else is null or "fail")
+                    {
+                        // None of the expected outcomes: a surprise; recovery may fix it, else hand back.
+                        trace.Add($"{name}: none of the branches within {step.TimeoutMs} ms");
+                        if (await Recover(string.Join(" or ", branches.Select(b => b.If.Describe)), at).ConfigureAwait(false) is { } resume) { at = resume; continue; }
+                        return new(JobState.NeedsBrain, Summary(trace, lastRecoveryDetail ?? "the screen did not do any of the things this playbook expected"), trace);
+                    }
                     var next = r.Met ? Jump(branches[r.Index!.Value].Go, $"saw {r.Description}") : Jump(step.Else, $"none of the branches within {step.TimeoutMs} ms");
                     if (next is null)
                         return new(r.Met ? JobState.Failed : JobState.NeedsBrain, Summary(trace, "the screen did not do any of the things this playbook expected"), trace);

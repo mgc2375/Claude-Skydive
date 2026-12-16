@@ -14,6 +14,8 @@ namespace MultiCursor.Board;
 ///   jobs/rejected/     inbox files that were not, with a .error.txt saying why
 ///   jobs/results/      one .json per finished job
 ///   clips/             the latest looks (image + .json layout)
+///   routines/          saved routines (playbooks that worked, with {{placeholders}})
+///   learning/decisions.jsonl   every decision the model made and how the job ended
 /// Coordinates in files are physical screen pixels.
 /// </summary>
 public sealed class LiveFolder : IDisposable
@@ -27,9 +29,10 @@ public sealed class LiveFolder : IDisposable
     private readonly BoardScheduler _board;
     private readonly Func<string> _summary;
     private readonly Channel<string> _eventLines = Channel.CreateUnbounded<string>(new UnboundedChannelOptions { SingleReader = true });
+    private readonly Channel<string> _learning = Channel.CreateUnbounded<string>(new UnboundedChannelOptions { SingleReader = true });
     private readonly CancellationTokenSource _cts = new();
     private readonly FileSystemWatcher? _watcher;
-    private readonly Task _writer, _scanner, _stateLoop;
+    private readonly Task _writer, _scanner, _stateLoop, _learner;
     private readonly SemaphoreSlim _scanNow = new(0);
     private readonly object _scanGate = new();
     private int _stateDirty = 1;
@@ -49,6 +52,8 @@ public sealed class LiveFolder : IDisposable
 
         eyes.EventAdded += OnEvent;
         board.Changed += OnJob;
+        board.Decided += OnDecided;
+        Directory.CreateDirectory(Dir("learning"));
         try
         {
             _watcher = new FileSystemWatcher(Inbox, "*.json") { EnableRaisingEvents = true, NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite };
@@ -59,6 +64,7 @@ public sealed class LiveFolder : IDisposable
         catch { _watcher = null; /* the periodic scan still picks files up */ }
 
         _writer = Task.Run(WriteEvents);
+        _learner = Task.Run(() => Append(_learning, Dir("learning", "decisions.jsonl")));
         _scanner = Task.Run(ScanLoop);
         _stateLoop = Task.Run(StateLoop);
     }
@@ -71,10 +77,27 @@ public sealed class LiveFolder : IDisposable
         Interlocked.Exchange(ref _stateDirty, 1);
     }
 
+    /// <summary>
+    /// The learning log: what the decision model was asked, what it chose, and (on a separate line, when
+    /// the job ends) how it turned out. Rows a brain resolved, or that ended done, are training data
+    /// for fine-tuning the model on this PC's own work.
+    /// </summary>
+    private void OnDecided(string job, DecisionRequest request, Decision d)
+    {
+        var line = JsonSerializer.Serialize(new
+        {
+            at = DateTime.UtcNow, job, state = request.State, options = request.Options.Select(o => new { name = o.Name, description = o.Description }),
+            choice = d.Choice, confidence = Math.Round(d.Confidence, 4), probabilities = d.Probabilities, engine = d.Engine,
+        }, Json.Options);
+        _learning.Writer.TryWrite(line);
+    }
+
     private void OnJob(JobStatus s)
     {
         Interlocked.Exchange(ref _stateDirty, 1);
         if (!s.Final) return;
+        if (s.DecidedBy is not null)
+            _learning.Writer.TryWrite(JsonSerializer.Serialize(new { at = DateTime.UtcNow, job = s.Id, outcome = s.State, chosen = s.Chosen, detail = s.Detail }, Json.Options));
         try { AtomicWrite(Dir("jobs", "results", Safe(s.Id) + ".json"), JsonSerializer.Serialize(s, Json.Options)); }
         catch { /* best effort: the board itself is the source of truth */ }
     }
@@ -163,6 +186,21 @@ public sealed class LiveFolder : IDisposable
         catch (OperationCanceledException) { }
     }
 
+    private async Task Append(Channel<string> lines, string path)
+    {
+        try
+        {
+            while (await lines.Reader.WaitToReadAsync(_cts.Token).ConfigureAwait(false))
+            {
+                var batch = new List<string>();
+                while (lines.Reader.TryRead(out var line)) batch.Add(line);
+                try { await File.AppendAllLinesAsync(path, batch, _cts.Token).ConfigureAwait(false); }
+                catch (IOException) { }
+            }
+        }
+        catch (OperationCanceledException) { }
+    }
+
     private async Task StateLoop()
     {
         while (!_cts.IsCancellationRequested)
@@ -204,9 +242,11 @@ public sealed class LiveFolder : IDisposable
     {
         _eyes.EventAdded -= OnEvent;
         _board.Changed -= OnJob;
+        _board.Decided -= OnDecided;
+        _learning.Writer.TryComplete();
         _cts.Cancel();
         _eventLines.Writer.TryComplete();
         _watcher?.Dispose();
-        try { Task.WaitAll(new[] { _writer, _scanner, _stateLoop }, TimeSpan.FromSeconds(2)); } catch { }
+        try { Task.WaitAll(new[] { _writer, _scanner, _stateLoop, _learner }, TimeSpan.FromSeconds(2)); } catch { }
     }
 }

@@ -51,6 +51,13 @@ internal static class ServerText
         - Pre-post what you expect next with when: the job fires the instant its situation appears (a dialog, a value).
         - Post many jobs at once; independent ones run in parallel on different hands. Use lane per window.
         - Several brains can work at once (each looks and posts its own jobs; each look reports only your jobs).
+        - Aim at what is shown, not at pixels, when you can: target_text / target_image on steps, seen / gone in
+          conditions. The PC reads the screen itself when the step runs, so it works even if things moved.
+          remember_image marks an icon once; read_text gets words and numbers back as text instead of an image.
+        - Playbooks recover from surprises on their own (a warning to accept, a dialog to dismiss, a retry);
+          you only see the ones the decision model was unsure about.
+        - When a playbook works and you will need it again, give the option save_as (with {{placeholders}} for
+          values that change); next time use routine + args. Check routines before writing a new playbook.
 
         Rules: the keyboard and focused window are shared, so every typing step belongs in the same option as
         the click that focuses the field. Touching the real mouse pauses everything; Ctrl+Alt+Shift+X stops all.

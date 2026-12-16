@@ -17,8 +17,9 @@ Claude works a Windows desktop live, with the seeing and thinking separate from 
   `jobs/results/`. A brain can also post jobs by dropping JSON into `jobs/inbox/`.
 
 > **Status: not yet run on Windows.** What is tested off Windows:
-> * The scheduler, eyes, clip packing, job board, playbooks, live folder, server and the agent and
->   brain tools, plus a benchmark: 67 tests, with fake or simulated screens and hands.
+> * The scheduler, eyes, clip packing, job board, playbooks, direct input, local sight, recovery,
+>   routines, live folder, server and the agent and brain tools, plus a benchmark: 84 tests, with
+>   fake or simulated screens, apps and hands.
 > * The native decision model matches the Python Laya reference on real model weights (4 parity
 >   tests).
 >
@@ -156,6 +157,35 @@ when the daemon is not. Jobs can set `input: direct | concurrent | real`.
 Tested off Windows against a simulated app that follows the same rules: two hands drag two
 sliders in one window at once, and two hands type into two fields at once. The DLL itself only
 runs on Windows; it is compiled in CI.
+
+## Local sight, recovery, routines
+
+**Local sight.** The hands read the screen themselves:
+* text, through Windows' built-in OCR
+* remembered images (an icon or button a brain marked once), by template matching
+
+Steps can aim at them (`target_text`, `target_image`, `focus_text`) instead of coordinates; the
+target is found when the step runs. Conditions can wait until text or an image is `seen` or `gone`.
+That covers canvases with no UI events, such as Revit's view. `read_text` returns an area's text as
+text, which is far cheaper for a brain than an image. Text is read again only after the eyes saw
+that area change.
+
+**Recovery.** When a playbook's expectation fails, the PC tries to deal with it before giving up:
+* It reads the dialog that appeared: title, text and buttons.
+* The decision model chooses: accept, dismiss, wait or retry. Accept and dismiss click the
+  dialog's own button when it was read, otherwise Enter or Escape.
+* "ask", an unsure decision, or an accept on a message about deleting or replacing goes back to
+  the brain.
+* At most two recoveries per playbook.
+* `watch_dialogs` reacts to any new window straight away, for a hand working alone.
+
+**Routines.** A playbook option with `save_as` is kept when it succeeds, including its
+`{{placeholders}}`. Later a brain uses it as `routine` with `args`: no playbook to write, no turns.
+Routines persist in `live/routines/` with use and success counts.
+
+**Learning log.** `live/learning/decisions.jsonl` records every decision the model made and how the
+job ended. `tools/laya-export/learning_to_rows.py` turns it into training rows, so the model can be
+fine-tuned on this PC's own work offline.
 
 ## Speed: few brain turns
 

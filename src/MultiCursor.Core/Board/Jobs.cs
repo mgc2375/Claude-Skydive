@@ -47,6 +47,12 @@ public sealed class JobOption
     public Gesture? Do { get; set; }
     /// <summary>Or a playbook: steps with waits and branches that run without the brain.</summary>
     public Playbook? Run { get; set; }
+    /// <summary>Or a saved routine, by name, filled in with args.</summary>
+    public string? Routine { get; set; }
+    /// <summary>Values for the {{placeholders}} of run or routine.</summary>
+    public Dictionary<string, string>? Args { get; set; }
+    /// <summary>If this option's playbook succeeds, keep it as a routine (placeholders and all).</summary>
+    public SaveAs? SaveAs { get; set; }
     /// <summary>Deleting, overwriting, sending, closing without saving... needs a more confident decision.</summary>
     public bool Destructive { get; set; }
 }

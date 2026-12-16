@@ -28,7 +28,8 @@ public static class LiveMethods
     public const string Cancel = "jobs.cancel";
     public const string Remember = "sight.remember";
     public const string Read = "sight.read";
-    public static readonly IReadOnlySet<string> All = new HashSet<string> { Look, Post, List, Cancel, Remember, Read };
+    public const string Routines = "routines.list";
+    public static readonly IReadOnlySet<string> All = new HashSet<string> { Look, Post, List, Cancel, Remember, Read, Routines };
 }
 
 public sealed class LookParams
@@ -140,6 +141,8 @@ public static class LiveApi
                 var lines = await finder.ReadAsync(region, ct).ConfigureAwait(false);
                 return new { lines };
             }
+            case LiveMethods.Routines:
+                return new { routines = live.Board.Routines?.List() ?? (IReadOnlyList<Routine>)Array.Empty<Routine>() };
             case LiveMethods.Look:
                 return await Look(live, arbiter, Read<LookParams>(), look, ct).ConfigureAwait(false);
             default:

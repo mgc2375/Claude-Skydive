@@ -110,6 +110,22 @@ public static class BrainTools
 
     public sealed class ReadResult { public List<Sight.TextHit> Lines { get; set; } = new(); }
 
+    [McpServerTool(Name = "routines", ReadOnly = true)]
+    [Description("Saved routines: playbooks that worked before, by name, with the values they take and how often they succeeded. " +
+                 "Use one as a job option (routine + args): no playbook to write, no turns while it runs.")]
+    public static Task<CallToolResult> Routines(CursorSession s, CancellationToken ct = default) =>
+        Guard(async () =>
+        {
+            var r = await s.Daemon.CallAsync<RoutinesResult>(LiveMethods.Routines, null, ct);
+            if (r.Routines.Count == 0) return Text("No routines yet. Save one with save_as on a playbook option that succeeds.");
+            var sb = new StringBuilder();
+            foreach (var x in r.Routines)
+                sb.AppendLine($"- {x.Name}({string.Join(", ", x.Params)}): {x.Description ?? "no description"} [{x.Successes}/{x.Uses} succeeded, {x.Playbook.Steps.Count} steps]");
+            return Text(sb.ToString());
+        });
+
+    public sealed class RoutinesResult { public List<Routine> Routines { get; set; } = new(); }
+
     [McpServerTool(Name = "jobs", ReadOnly = true)]
     [Description("Every job on the board with its state, the decision model's choice and confidence, and the outcome.")]
     public static Task<CallToolResult> Jobs(CursorSession s, CancellationToken ct = default) =>
@@ -195,6 +211,13 @@ public static class BrainTools
         [Description("Or a playbook: [{id?, do|wait|when|choose|go|end, timeout_ms?, else?}] that runs without you.")]
         public PlayStepInput[]? Playbook { get; set; }
         public int? PlaybookTimeoutMs { get; set; }
+        [Description("Or a saved routine by name (see routines), filled in with args.")]
+        public string? Routine { get; set; }
+        [Description("Values for {{placeholders}} in the playbook or routine, e.g. {\"width\": \"926\"}.")]
+        public Dictionary<string, string>? Args { get; set; }
+        [Description("If this playbook succeeds, save it as a routine under this name. Write {{name}} in its text for values that change.")]
+        public string? SaveAs { get; set; }
+        public string? SaveDescription { get; set; }
         public bool? Destructive { get; set; }
     }
 
@@ -240,8 +263,8 @@ public static class BrainTools
             Options = j.Options.Select(o =>
             {
                 var where = $"job {index + 1} option '{o.Name}'";
-                if ((o.Steps is { Length: > 0 }) == (o.Playbook is { Length: > 0 }))
-                    throw new DaemonException(ErrorCodes.BadRequest, $"{where}: give steps or a playbook (one of them).");
+                var kinds = (o.Steps is { Length: > 0 } ? 1 : 0) + (o.Playbook is { Length: > 0 } ? 1 : 0) + (o.Routine is null ? 0 : 1);
+                if (kinds != 1) throw new DaemonException(ErrorCodes.BadRequest, $"{where}: give steps, a playbook or a routine (one of them).");
                 return new JobOption
                 {
                     Name = o.Name, Description = o.Description, Destructive = o.Destructive ?? false,
@@ -251,6 +274,9 @@ public static class BrainTools
                         TimeoutMs = o.PlaybookTimeoutMs ?? 60_000,
                         Steps = pb.Select((p, k) => ToPlayStep(s, p, $"{where} playbook step {k + 1}")).ToList(),
                     } : null,
+                    Routine = o.Routine,
+                    Args = o.Args,
+                    SaveAs = o.SaveAs is null ? null : new SaveAs { Name = o.SaveAs, Description = o.SaveDescription },
                 };
             }).ToList(),
             After = j.After?.ToList(),

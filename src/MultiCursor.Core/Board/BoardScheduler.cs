@@ -27,6 +27,10 @@ public sealed class BoardScheduler : IDisposable
 
     /// <summary>Raised for every state change (from any thread).</summary>
     public event Action<JobStatus>? Changed;
+    /// <summary>Raised for every decision the model makes for a job, with what it was asked (the learning log).</summary>
+    public event Action<string, DecisionRequest, Decision>? Decided;
+    /// <summary>Saved routines; null = routines are not available.</summary>
+    public RoutineStore? Routines { get; set; }
 
     public BoardScheduler(Arbiter arbiter, PerceptionHub eyes, IReadOnlyList<int> hands, IDecider decider,
         DecisionPolicy? policy = null, Func<string?>? context = null)
@@ -66,9 +70,19 @@ public sealed class BoardScheduler : IDisposable
                 {
                     if (string.IsNullOrWhiteSpace(o.Name) || o.Name.Equals(Jobs.None, StringComparison.OrdinalIgnoreCase))
                         errors.Add($"{where}: every option needs a name other than '{Jobs.None}' (do-nothing is added for you).");
-                    if ((o.Do is null) == (o.Run is null)) errors.Add($"{where}: option '{o.Name}' needs exactly one of do (a gesture) or run (a playbook).");
-                    if (o.Run is not null)
-                        foreach (var problem in PlaybookCheck.Problems(o.Run)) errors.Add($"{where}: option '{o.Name}': {problem}");
+                    var kinds = (o.Do is null ? 0 : 1) + (o.Run is null ? 0 : 1) + (o.Routine is null ? 0 : 1);
+                    if (kinds != 1) errors.Add($"{where}: option '{o.Name}' needs exactly one of do (a gesture), run (a playbook) or routine.");
+                    if (o.SaveAs is not null && o.Run is null) errors.Add($"{where}: option '{o.Name}': save_as only saves a playbook (run).");
+                    Playbook? check = o.Run;
+                    try
+                    {
+                        if (o.Routine is not null)
+                            check = (Routines ?? throw new GestureException(ErrorCodes.BadRequest, "routines are not available.")).Expand(o.Routine, o.Args);
+                        else if (o.Run is not null && o.Args is not null) check = RoutineStore.Fill(o.Run, o.Args);
+                    }
+                    catch (GestureException ex) { errors.Add($"{where}: option '{o.Name}': {ex.Message}"); check = null; }
+                    if (check is not null)
+                        foreach (var problem in PlaybookCheck.Problems(check)) errors.Add($"{where}: option '{o.Name}': {problem}");
                 }
                 if (job.Options.Select(o => o.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count() != job.Options.Count)
                     errors.Add($"{where}: option names must be distinct.");
@@ -226,7 +240,11 @@ public sealed class BoardScheduler : IDisposable
             try
             {
                 var answers = await _decider.DecideAsync(requests, _cts.Token).ConfigureAwait(false);
-                for (var i = 0; i < needModel.Count; i++) decisions[needModel[i]] = answers[i];
+                for (var i = 0; i < needModel.Count; i++)
+                {
+                    decisions[needModel[i]] = answers[i];
+                    try { Decided?.Invoke(needModel[i].Status.Id, requests[i], answers[i]); } catch { /* logging never stops the board */ }
+                }
             }
             catch (Exception ex)
             {
@@ -280,11 +298,19 @@ public sealed class BoardScheduler : IDisposable
         var sw = Stopwatch.StartNew();
         try
         {
-            if (option.Run is { } playbook)
+            var playbook = option.Routine is { } routineName ? Routines!.Expand(routineName, option.Args)
+                : option.Run is { } run ? (option.Args is null ? run : RoutineStore.Fill(run, option.Args)) : null;
+            if (playbook is not null)
             {
                 var result = await new PlaybookRunner(_arbiter, _eyes, _decider, _policy, _context) { Route = e.Spec.Input }
                     .RunAsync(hand, playbook, e.Spec.Judgment, _cts.Token).ConfigureAwait(false);
                 lock (_gate) e.Status.Trace = result.Trace.ToList();
+                if (option.Routine is { } used) Routines?.Record(used, result.State == JobState.Done);
+                if (result.State == JobState.Done && option.SaveAs is { } save && Routines is not null)
+                {
+                    var saved = Routines.Save(save, option.Run!);
+                    _eyes.Add(PerceptionEvent.Note, $"routine '{saved.Name}' saved from job {e.Status.Id}" + (saved.Params.Count > 0 ? $" (takes {string.Join(", ", saved.Params)})" : ""));
+                }
                 _eyes.Add(PerceptionEvent.Action, $"hand {hand} ran playbook '{option.Name}' for job {e.Status.Id}: {result.State.ToString().ToLowerInvariant()}", cursor: hand);
                 if (result.State != JobState.Done)
                 {
