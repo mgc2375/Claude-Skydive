@@ -36,6 +36,7 @@ public static class ButtonsExt
 [JsonDerivedType(typeof(KeysGesture), "keys")]
 [JsonDerivedType(typeof(WaitGesture), "wait")]
 [JsonDerivedType(typeof(SequenceGesture), "sequence")]
+[JsonDerivedType(typeof(UiGesture), "ui")]
 public abstract class Gesture
 {
     /// <summary>False for gestures that only move the cursor's own on-screen marker.</summary>
@@ -163,4 +164,30 @@ public sealed class SequenceGesture : Gesture
     public List<Gesture> Steps { get; set; } = new();
     public bool Atomic { get; set; } = true;
     public override string Describe => $"{(Atomic ? "atomic " : "")}sequence of {Steps.Count} step(s)";
+}
+
+/// <summary>
+/// Act on a control through the app's accessibility layer instead of the pointer: press a button,
+/// tick a box, pick a list item, open a tree node, set a field's text or a slider's number. Needs no
+/// pointer, no keyboard focus and no turn, so every hand can do this at once; the app does exactly
+/// what the control's own code does when used. The control is found by element (name, role, id)
+/// or as the one at x, y.
+/// </summary>
+public sealed class UiGesture : Gesture
+{
+    public Access.UiQuery? Element { get; set; }
+    /// <summary>Which match, 1 = first in reading order.</summary>
+    public int Occurrence { get; set; } = 1;
+    /// <summary>[x, y, width, height]: only controls inside.</summary>
+    public int[]? Region { get; set; }
+    public int? X { get; set; }
+    public int? Y { get; set; }
+    public Access.UiAction Action { get; set; } = Access.UiAction.Click;
+    /// <summary>Text for set_value, a number for set_range.</summary>
+    public string? Value { get; set; }
+    /// <summary>set_value adds to the end of what is there (as typing would) instead of replacing it.</summary>
+    public bool Append { get; set; }
+    public override string Describe =>
+        $"{Access.UiElement.Wire(Action)} {(Element is not null ? Element.Describe : $"the control at ({X}, {Y})")}" +
+        (Value is not null && Action is Access.UiAction.SetValue or Access.UiAction.SetRange ? $" to '{(Value.Length > 40 ? Value[..40] + "..." : Value)}'" : "");
 }

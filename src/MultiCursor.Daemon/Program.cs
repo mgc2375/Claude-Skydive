@@ -7,7 +7,8 @@ namespace MultiCursor.Daemon;
 /// multicursord --selftest     check everything Windows-only on this PC and report PASS/FAIL
 /// multicursord [--backend auto|driver|sendinput] [--cursors N] [--hide-markers-in-screenshots]
 ///              [--hands N] [--fps N] [--live-dir DIR] [--laya DIR] [--no-laya] [--no-live]
-///              [--input auto|direct|concurrent|real]   how hands' clicks reach apps (default auto)
+///              [--input auto|direct|concurrent|access|real]   how hands' clicks reach apps (default auto)
+///              [--no-access]   do not use the apps' accessibility layer (UI Automation)
 /// One per user session. Start it once; every agent's MCP server connects to it.
 /// </summary>
 internal static class Program
@@ -68,6 +69,17 @@ internal static class Program
         backend = driver is not null ? driver : new SendInputBackend(cursors);
 
         using var arbiter = new Arbiter(backend);
+        // The apps' accessibility layer: ui actions, element targets, and the fallback for windows
+        // that will not take direct input. A dependency of everything above, not a replacement for it.
+        if (!args.Contains("--no-access"))
+        {
+            try
+            {
+                arbiter.Access = new MultiCursor.Access.AccessInput(new MultiCursor.Uia.WindowsAccessibility());
+                Log.Info("Accessibility layer: UI Automation.");
+            }
+            catch (Exception ex) { Log.Error($"Accessibility layer unavailable: {ex.Message}"); }
+        }
         using var ui = new Control();
         ui.CreateControl();
         var context = new ApplicationContext();
@@ -83,7 +95,7 @@ internal static class Program
             var folder = Arg("--live-dir", Path.Combine(DaemonInfo.Directory, "live"));
             var input = Arg("--input", "auto").ToLowerInvariant() switch
             {
-                "real" => InputRoute.Real, "direct" => InputRoute.Direct, "concurrent" => InputRoute.Concurrent, _ => InputRoute.Auto,
+                "real" => InputRoute.Real, "direct" => InputRoute.Direct, "concurrent" => InputRoute.Concurrent, "access" => InputRoute.Access, _ => InputRoute.Auto,
             };
             pipeline = new Live.LivePipeline(arbiter, new Live.LiveOptions(hands, fps, folder, Arg("--laya", "") is { Length: > 0 } l ? l : null, !args.Contains("--no-laya"), input));
             server.Live = pipeline.Services;

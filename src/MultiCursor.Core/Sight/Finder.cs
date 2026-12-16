@@ -24,6 +24,9 @@ public sealed class Finder
 
     public bool CanReadText => _ocr is not null;
 
+    /// <summary>The accessibility layer, for element targets; null where it is not available.</summary>
+    public Access.IAccessibility? Access { get; set; }
+
     // ------------------------------------------------------------------ templates
 
     /// <summary>Remember what is in a screen region now, under a name, for image targets.</summary>
@@ -43,8 +46,16 @@ public sealed class Finder
 
     public async Task<IReadOnlyList<TargetHit>> FindAllAsync(Target t, CancellationToken ct)
     {
-        if ((t.Text is null) == (t.Image is null))
-            throw new GestureException(ErrorCodes.BadRequest, "a target is text or image (one of them).");
+        if ((t.Text is not null ? 1 : 0) + (t.Image is not null ? 1 : 0) + (t.Element is not null ? 1 : 0) != 1)
+            throw new GestureException(ErrorCodes.BadRequest, "a target is text, image or element (one of them).");
+        if (t.Element is { } q)
+        {
+            var access = Access ?? throw new GestureException(ErrorCodes.Failed, "this PC has no accessibility reader, so element targets are not available.");
+            var within = t.Region is { Length: 4 } wr ? new RectPx(wr[0], wr[1], wr[2], wr[3]) : (RectPx?)null;
+            var found = await access.FindAllAsync(q, within, Math.Max(t.Occurrence, 50), ct).ConfigureAwait(false);
+            return found.Where(e => e.Bounds is { Width: > 0, Height: > 0 })
+                .Select(e => new TargetHit(e.Bounds!.Value, e.Describe, 1.0)).ToList();
+        }
         var region = t.Region is { Length: 4 } r ? new RectPx(r[0], r[1], r[2], r[3]) : _primary();
         if (t.Image is { } name)
         {

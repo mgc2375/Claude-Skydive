@@ -218,6 +218,9 @@ public sealed class DaemonServer : IDisposable
                 }), cursor);
             }
 
+            case var m when LiveApi.IsUi(m):
+                return (Response.Success(r.Id, await LiveApi.HandleUi(Live?.Access ?? _arbiter.Access?.Reader, m, r.Params, _cts.Token)), cursor);
+
             case var m when LiveMethods.All.Contains(m):
                 if (Live is null) throw new GestureException(ErrorCodes.UnknownMethod, "The live pipeline is not running in this daemon.");
                 return (Response.Success(r.Id, await LiveApi.Handle(Live, _arbiter, m, r.Params, look, _cts.Token)), cursor);

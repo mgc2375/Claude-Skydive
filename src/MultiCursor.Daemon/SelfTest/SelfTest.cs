@@ -91,6 +91,24 @@ internal static class SelfTest
             TryRead(report, out state);
             Report(state.GetProperty("button").GetProperty("presses").GetInt32() == before + 1, "real cursor click", "the button counted one press");
 
+            // 4b. The accessibility layer: press the button and set a field through the app itself, two hands at once.
+            try
+            {
+                var access = new MultiCursor.Access.AccessInput(new MultiCursor.Uia.WindowsAccessibility());
+                var pressesBefore = state.GetProperty("button").GetProperty("presses").GetInt32();
+                sw.Restart();
+                Task.WaitAll(
+                    access.RunAsync(new UiGesture { Element = new MultiCursor.Access.UiQuery { Name = "Press me", Role = "button", Window = "self test" } }, default),
+                    access.RunAsync(new UiGesture { X = t1.Cx, Y = t1.Cy, Action = MultiCursor.Access.UiAction.SetValue, Value = "set by accessibility" }, default));
+                var accessMs = sw.ElapsedMilliseconds;
+                Thread.Sleep(400);
+                TryRead(report, out state);
+                var pressed = state.GetProperty("button").GetProperty("presses").GetInt32() == pressesBefore + 1;
+                var set = state.GetProperty("t1").GetProperty("text").GetString() == "set by accessibility";
+                Report(pressed && set, "accessibility layer", $"button pressed: {pressed}, field set: {set}, {accessMs} ms, pointer not used");
+            }
+            catch (Exception ex) { Report(false, "accessibility layer", ex.GetBaseException().Message); }
+
             // 5. Local sight: OCR reads the label; template matching finds the button again.
             var ocr = Sight.WindowsOcr.TryCreate(out var ocrWhy);
             var reader = new Sight.GdiScreenReader();

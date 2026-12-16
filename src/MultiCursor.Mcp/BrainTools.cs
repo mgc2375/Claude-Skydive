@@ -230,6 +230,8 @@ public static class BrainTools
         public string? Text { get; set; }
         [Description("seen/gone: a remembered image's name.")]
         public string? Image { get; set; }
+        [Description("seen/gone: a control, as the app describes it ({name, role, automation_id, window} or {id}).")]
+        public Access.UiQuery? Element { get; set; }
         [Description("Area in look-image pixels; omit for the whole screen.")]
         public double? X { get; set; }
         public double? Y { get; set; }
@@ -289,7 +291,8 @@ public static class BrainTools
             Input = j.Input is null ? null : j.Input.Trim().ToLowerInvariant() switch
             {
                 "auto" => InputRoute.Auto, "direct" => InputRoute.Direct, "concurrent" => InputRoute.Concurrent, "real" => InputRoute.Real,
-                _ => throw new DaemonException(ErrorCodes.BadRequest, $"job {index + 1}: input is auto, direct, concurrent or real."),
+                "access" or "accessibility" => InputRoute.Access,
+                _ => throw new DaemonException(ErrorCodes.BadRequest, $"job {index + 1}: input is auto, direct, concurrent, access or real."),
             },
         };
     }
@@ -336,9 +339,9 @@ public static class BrainTools
             "seen" or "gone" => new SeenCondition
             {
                 Present = c.Type.Trim().Equals("seen", StringComparison.OrdinalIgnoreCase),
-                Target = (c.Text is null) == (c.Image is null)
-                    ? throw new DaemonException(ErrorCodes.BadRequest, $"condition {index + 1}: seen/gone needs text or image (one of them).")
-                    : new Sight.Target { Text = c.Text, Image = c.Image, Region = Region() },
+                Target = (c.Text is null ? 0 : 1) + (c.Image is null ? 0 : 1) + (c.Element is null ? 0 : 1) != 1
+                    ? throw new DaemonException(ErrorCodes.BadRequest, $"condition {index + 1}: seen/gone needs text, image or element (one of them).")
+                    : new Sight.Target { Text = c.Text, Image = c.Image, Element = c.Element, Region = Region() },
             },
             _ => throw new DaemonException(ErrorCodes.BadRequest, $"condition {index + 1}: type is changed, stable, ui, seen or gone."),
         };
@@ -355,6 +358,7 @@ public static class BrainTools
         sb.AppendLine($"Top {m.ImageWidth}x{m.ImageHeight} of the image is the whole screen (1 px = {m.Scale:0.##} screen px): use its coordinates.");
         foreach (var c in r.Crops) sb.AppendLine($"Close-up {c.Label}");
         if (r.Paused is not null) sb.AppendLine($"PAUSED: {r.Paused}");
+        if (r.Focus is not null) sb.AppendLine($"Keyboard focus: {UiTools.Line(r.Focus, m)}");
         sb.AppendLine($"Decision model: {r.Decider}; hands: {string.Join(", ", r.Hands)}.");
         var needs = r.Finished.Where(j => j.State == JobState.NeedsBrain).ToList();
         if (needs.Count > 0)

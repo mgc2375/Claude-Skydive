@@ -18,6 +18,8 @@ public sealed class LiveServices
     public required Func<List<RectPx>> Monitors { get; init; }
     /// <summary>Local sight (text reading, remembered images), when available.</summary>
     public Sight.Finder? Finder { get; init; }
+    /// <summary>The apps' accessibility layer (control names, roles, values), when available.</summary>
+    public Access.IAccessibility? Access { get; init; }
 }
 
 public static class LiveMethods
@@ -29,7 +31,10 @@ public static class LiveMethods
     public const string Remember = "sight.remember";
     public const string Read = "sight.read";
     public const string Routines = "routines.list";
-    public static readonly IReadOnlySet<string> All = new HashSet<string> { Look, Post, List, Cancel, Remember, Read, Routines };
+    public const string UiTree = "ui.tree";
+    public const string UiFind = "ui.find";
+    public const string UiAt = "ui.at";
+    public static readonly IReadOnlySet<string> All = new HashSet<string> { Look, Post, List, Cancel, Remember, Read, Routines, UiTree, UiFind, UiAt };
 }
 
 public sealed class LookParams
@@ -72,6 +77,8 @@ public sealed class LookResult
     public IReadOnlyList<int> Hands { get; set; } = Array.Empty<int>();
     public string Decider { get; set; } = "";
     public string? Paused { get; set; }
+    /// <summary>The control with keyboard focus, as the app describes it.</summary>
+    public Access.UiElement? Focus { get; set; }
     public long LookMs { get; set; }
 }
 
@@ -97,6 +104,28 @@ public sealed class ReadParams
 {
     /// <summary>[x, y, width, height] in screen pixels; omitted = the primary monitor.</summary>
     public int[]? Region { get; set; }
+}
+
+public sealed class UiTreeParams
+{
+    /// <summary>Whose tree: omitted = the foreground window.</summary>
+    public Access.UiQuery? Root { get; set; }
+    public int[]? Region { get; set; }
+    public int Depth { get; set; } = 6;
+    public int Max { get; set; } = 200;
+}
+
+public sealed class UiFindParams
+{
+    public Access.UiQuery Element { get; set; } = new();
+    public int[]? Region { get; set; }
+    public int Max { get; set; } = 20;
+}
+
+public sealed class UiAtParams
+{
+    public int X { get; set; }
+    public int Y { get; set; }
 }
 
 /// <summary>What one connection has already been shown, so each look reports only what is new.</summary>
@@ -141,6 +170,8 @@ public static class LiveApi
                 var lines = await finder.ReadAsync(region, ct).ConfigureAwait(false);
                 return new { lines };
             }
+            case LiveMethods.UiTree or LiveMethods.UiFind or LiveMethods.UiAt:
+                return await HandleUi(live.Access, method, p, ct).ConfigureAwait(false);
             case LiveMethods.Routines:
                 return new { routines = live.Board.Routines?.List() ?? (IReadOnlyList<Routine>)Array.Empty<Routine>() };
             case LiveMethods.Look:
@@ -149,6 +180,47 @@ public static class LiveApi
                 throw new GestureException(ErrorCodes.UnknownMethod, $"Unknown method '{method}'.");
         }
     }
+
+    public static bool IsUi(string method) => method is LiveMethods.UiTree or LiveMethods.UiFind or LiveMethods.UiAt;
+
+    /// <summary>Reading controls: works with or without the live pipeline.</summary>
+    public static async Task<object> HandleUi(Access.IAccessibility? reader, string method, JsonObject? p, CancellationToken ct)
+    {
+        T Read<T>() where T : new() => p is null ? new T() : p.Deserialize<T>(Json.Options) ?? new T();
+        switch (method)
+        {
+            case LiveMethods.UiTree:
+            {
+                var access = reader ?? throw new GestureException(ErrorCodes.Failed, "the accessibility layer is not running.");
+                var tp = Read<UiTreeParams>();
+                var tree = await access.TreeAsync(tp.Root, Region(tp.Region), Math.Clamp(tp.Depth, 1, 30), Math.Clamp(tp.Max, 1, 2000), ct).ConfigureAwait(false);
+                return new { nodes = tree.Nodes, truncated = tree.Truncated };
+            }
+            case LiveMethods.UiFind:
+            {
+                var access = reader ?? throw new GestureException(ErrorCodes.Failed, "the accessibility layer is not running.");
+                var fp = Read<UiFindParams>();
+                if (fp.Element.IsEmpty) throw new GestureException(ErrorCodes.BadRequest, "say what to find: name, role, automation_id or id.");
+                var found = await access.FindAllAsync(fp.Element, Region(fp.Region), Math.Clamp(fp.Max, 1, 500), ct).ConfigureAwait(false);
+                return new { controls = found };
+            }
+            case LiveMethods.UiAt:
+            {
+                var access = reader ?? throw new GestureException(ErrorCodes.Failed, "the accessibility layer is not running.");
+                var ap = Read<UiAtParams>();
+                return new { control = await access.ElementAtAsync(new PointPx(ap.X, ap.Y), null, ct).ConfigureAwait(false) };
+            }
+            default:
+                throw new GestureException(ErrorCodes.UnknownMethod, $"Unknown method '{method}'.");
+        }
+    }
+
+    private static RectPx? Region(int[]? r) => r switch
+    {
+        null => null,
+        { Length: 4 } => new RectPx(r[0], r[1], r[2], r[3]),
+        _ => throw new GestureException(ErrorCodes.BadRequest, "region is [x, y, width, height]."),
+    };
 
     private static async Task<LookResult> Look(LiveServices live, Arbiter arbiter, LookParams p, LookState look, CancellationToken ct)
     {
@@ -222,6 +294,16 @@ public static class LiveApi
         look.LastLook = DateTime.UtcNow;
         look.LastEvent = all.Count > 0 ? all[^1].Seq : Math.Max(look.LastEvent, live.Eyes.LatestSeq);
         look.LastResult = Math.Max(look.LastResult, allFinished.Select(f => f.ResultSeq).DefaultIfEmpty(0).Max());
+        if (live.Access is { } acc)
+        {
+            try
+            {
+                using var quick = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                quick.CancelAfter(300);
+                result.Focus = await acc.FocusedAsync(quick.Token).ConfigureAwait(false);
+            }
+            catch { /* focus is a nicety; never slow a look down for it */ }
+        }
         result.LookMs = sw.ElapsedMilliseconds;
         return result;
     }

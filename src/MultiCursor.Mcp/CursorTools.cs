@@ -172,7 +172,8 @@ public static class CursorTools
         [Description("Steps, each {action, ...}. action: click (x, y, button?, count?, modifiers?), double_click (x, y), " +
                      "right_click (x, y), drag (path [[x,y],...], button?, modifiers?), move (x, y), hover (x, y, dwell_ms?), " +
                      "scroll (x, y, dy?, dx?, modifiers?), type (text, focus_x?, focus_y?, as_keys?), keys (combo, repeat?, focus_x?, focus_y?), " +
-                     "wait (ms). 1-100 steps.")] SequenceStep[] steps,
+                     "ui (element or x, y; ui_action?; value?: act on a control through the app itself, no pointer), " +
+                     "wait (ms). Instead of x/y, click/hover/scroll/type/keys can name a control with element. 1-100 steps.")] SequenceStep[] steps,
         [Description("true (default): nothing interleaves; false: each step takes its turn with other agents.")] bool atomic = true,
         [Description(After)] bool screenshot_after = true,
         CancellationToken ct = default) =>
@@ -206,16 +207,43 @@ public static class CursorTools
         [Description("For type/keys: click this text (or image) first, instead of focus_x/focus_y.")]
         public string? FocusText { get; set; }
         public string? FocusImage { get; set; }
+        [Description("A control, as the app describes it (see ui_tree / ui_find): {id} from a tree, or {name, role, automation_id, window, exact}. " +
+                     "For action ui: the control to act on. For click/hover/scroll: aim at it (exact bounds, no reading). For type/keys: click it first.")]
+        public Access.UiQuery? Element { get; set; }
+        [Description("For action ui: click (default: press / tick / pick / open, whatever the control does), invoke, toggle, select, expand, " +
+                     "collapse, set_value, set_range, focus, scroll_into_view.")]
+        public string? UiAction { get; set; }
+        [Description("For action ui: the text (set_value) or number (set_range).")]
+        public string? Value { get; set; }
     }
+
+    internal static Access.UiAction ParseUiAction(string? a) => (a ?? "click").Trim().ToLowerInvariant().Replace(" ", "_") switch
+    {
+        "click" or "" => Access.UiAction.Click,
+        "invoke" or "press" => Access.UiAction.Invoke,
+        "toggle" or "tick" or "check" => Access.UiAction.Toggle,
+        "select" or "pick" => Access.UiAction.Select,
+        "expand" or "open" => Access.UiAction.Expand,
+        "collapse" or "close" => Access.UiAction.Collapse,
+        "set_value" or "set_text" or "value" => Access.UiAction.SetValue,
+        "set_range" or "set_number" => Access.UiAction.SetRange,
+        "focus" => Access.UiAction.Focus,
+        "scroll_into_view" or "show" => Access.UiAction.ScrollIntoView,
+        _ => throw new DaemonException(ErrorCodes.BadRequest,
+            $"'{a}' is not a ui action (click, invoke, toggle, select, expand, collapse, set_value, set_range, focus, scroll_into_view)."),
+    };
 
     internal static Gesture BuildStep(CursorSession s, SequenceStep st, int index)
     {
         try
         {
-            var target = st.TargetText is not null || st.TargetImage is not null
-                ? new Sight.Target { Text = st.TargetText, Image = st.TargetImage, Occurrence = st.TargetIndex ?? 1 } : null;
-            var focusTarget = st.FocusText is not null || st.FocusImage is not null
-                ? new Sight.Target { Text = st.FocusText, Image = st.FocusImage } : null;
+            var isUi = st.Action.Trim().Equals("ui", StringComparison.OrdinalIgnoreCase);
+            var aimsByElement = !isUi && st.Element is not null && st.Action.Trim().ToLowerInvariant() is not ("type" or "keys");
+            var focusByElement = st.Element is not null && st.Action.Trim().ToLowerInvariant() is "type" or "keys";
+            var target = st.TargetText is not null || st.TargetImage is not null || aimsByElement
+                ? new Sight.Target { Text = st.TargetText, Image = st.TargetImage, Element = aimsByElement ? st.Element : null, Occurrence = st.TargetIndex ?? 1 } : null;
+            var focusTarget = st.FocusText is not null || st.FocusImage is not null || focusByElement
+                ? new Sight.Target { Text = st.FocusText, Image = st.FocusImage, Element = focusByElement ? st.Element : null, Occurrence = st.TargetIndex ?? 1 } : null;
             PointPx At()
             {
                 if (target is not null) return default;
@@ -262,11 +290,17 @@ public static class CursorTools
                     var f = Focus();
                     return new KeysGesture { Combo = st.Combo ?? throw new DaemonException(ErrorCodes.BadRequest, "needs combo."), Repeat = st.Repeat ?? 1, FocusX = f?.X, FocusY = f?.Y, FocusTarget = focusTarget };
                 }
+                case "ui":
+                {
+                    PointPx? at = st.X is not null && st.Y is not null ? s.ToScreen(st.X.Value, st.Y.Value) : null;
+                    if (st.Element is null && at is null) throw new DaemonException(ErrorCodes.BadRequest, "needs element (which control) or x and y.");
+                    return new UiGesture { Element = st.Element, Occurrence = st.TargetIndex ?? 1, X = at?.X, Y = at?.Y, Action = ParseUiAction(st.UiAction), Value = st.Value };
+                }
                 case "wait":
                     return new WaitGesture { Ms = st.Ms ?? throw new DaemonException(ErrorCodes.BadRequest, "needs ms.") };
                 default:
                     throw new DaemonException(ErrorCodes.BadRequest,
-                        $"'{st.Action}' is not an action (click, double_click, right_click, drag, move, hover, scroll, type, keys, wait).");
+                        $"'{st.Action}' is not an action (click, double_click, right_click, drag, move, hover, scroll, type, keys, ui, wait).");
             }
         }
         catch (DaemonException ex)
@@ -297,7 +331,7 @@ public static class CursorTools
         public string? Paused { get; set; }
     }
 
-    private static async Task<CallToolResult> Act(CursorSession s, Func<Gesture> build, bool screenshotAfter, CancellationToken ct) =>
+    internal static async Task<CallToolResult> Act(CursorSession s, Func<Gesture> build, bool screenshotAfter, CancellationToken ct) =>
         await Guard(s, async () =>
         {
             var gesture = build();

@@ -63,6 +63,7 @@ internal sealed class LivePipeline : IDisposable
         var ocr = Sight.WindowsOcr.TryCreate(out var ocrWhy);
         Finder = new MultiCursor.Sight.Finder(new Sight.GdiScreenReader(), ocr, Hub,
             () => Daemon.ScreenCapture.Monitors().FirstOrDefault());
+        Finder.Access = arbiter.Access?.Reader;
         Hub.Finder = Finder;
         arbiter.Finder = Finder;
         _sight = ocr is null ? $"images only ({ocrWhy})" : ocrWhy;
@@ -74,7 +75,7 @@ internal sealed class LivePipeline : IDisposable
         Folder = new LiveFolder(o.Folder, Hub, Board, Summary);
         Services = new LiveServices
         {
-            Eyes = Hub, Board = Board, Folder = Folder, Render = ClipRenderer.Render, Finder = Finder,
+            Eyes = Hub, Board = Board, Folder = Folder, Render = ClipRenderer.Render, Finder = Finder, Access = arbiter.Access?.Reader,
             Monitors = () => Daemon.ScreenCapture.Monitors(),
         };
         Log.Info($"Live pipeline: {hands.Count} hands, {o.Fps} fps, folder {Folder.Root}.");
@@ -146,6 +147,7 @@ internal sealed class LivePipeline : IDisposable
         sb.AppendLine($"- eyes: {_fps} frames/s, last grab took {_eyes.LastGrabMs:0} ms");
         sb.AppendLine($"- routines: {string.Join(", ", Board.Routines!.List().Select(r => $"{r.Name} ({r.Successes}/{r.Uses})"))}");
         sb.AppendLine($"- local sight: {_sight}; remembered images: {string.Join(", ", Finder.Templates())}");
+        sb.AppendLine($"- accessibility layer: {(_arbiter.Access is null ? "off" : "UI Automation (ui actions, element targets, fallback for windows that refuse direct input)")}");
         sb.AppendLine($"- hands' input: {(_direct is null ? "shared cursor only (mchook.dll missing)" : string.Join(", ", Board.Hands.Select(h => $"{h}={_arbiter.RouteOf(h).ToString().ToLowerInvariant()}")))}");
         sb.AppendLine();
         sb.AppendLine("## Open jobs");

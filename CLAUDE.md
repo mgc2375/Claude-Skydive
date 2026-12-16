@@ -32,3 +32,10 @@ Rules for working in this repo.
     Change both together, and keep `FakeApp` in the tests following the DLL's rules.
   * The hook must never change real input: with no hand active, every replaced function calls the real one.
   * It must restore every import it patched when it unloads.
+* Accessibility layer (a dependency under the mice, not a replacement for them):
+  * `src/MultiCursor.Core/Access` (platform-neutral: `IAccessibility`, `AccessInput`, `UiGesture`) and
+    `src/MultiCursor.Uia/WindowsAccessibility.cs` (UI Automation). `FakeAccess` in the tests follows the same rules.
+  * Ui actions never touch the pointer or keyboard, but they must still wait while the arbiter is paused.
+  * A control that cannot do what was asked throws `NotAccessibleException` and does nothing; only the `auto` route
+    may then fall back, to the real pointer.
+  * Password values are never read ("(hidden)").

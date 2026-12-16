@@ -279,5 +279,28 @@ multicursord --selftest
 It opens a small test window and, in about 20 seconds, checks the things that only Windows can show:
 the hook DLL loads, two hands drag two sliders in the same window at the same time, two hands type
 into two fields at the same time, a real-cursor click lands, text reading (OCR) and image matching
-work, and the screen grabber keeps up. Leave the mouse alone while it runs. It prints PASS/FAIL per
+work, the accessibility layer presses a button and sets a field, and the screen grabber keeps up. Leave the mouse alone while it runs. It prints PASS/FAIL per
 check and saves the result to `selftest.txt` next to the daemon's other files.
+
+## The accessibility layer (a dependency, not the main path)
+
+The mice and the direct input path do the work. Underneath them sits the apps' own accessibility
+layer (Windows UI Automation), used for what it is good at:
+
+- **Reading controls as text**: `ui_tree`, `ui_find`, `ui_at` give exact names, values and states
+  (ticked, selected, open, disabled) with no image and no OCR. `look` also reports which control has
+  keyboard focus.
+- **Acting with no pointer**: a step with action `ui` (or the `ui_do` tool) presses a button, ticks a
+  box, picks an item, opens a node, or sets a field's text or a slider's number through the app itself.
+  It needs no pointer, no focus and no turn, so any number of hands can do it at once. Pauses and the
+  emergency-stop hotkey still stop it.
+- **Aiming**: any click, hover, scroll, type or keys step can name a control with `element` instead
+  of x/y or text. The PC takes its exact bounds when the step runs.
+- **Fallback**: on the `auto` route, a window that refuses direct input (elevated, 32-bit) gets the
+  click or typing through accessibility before falling back to the shared real cursor.
+- **Recovery**: dialogs are read from the app's own description (exact message, exact buttons), and the
+  chosen button is pressed through the app with no pointer or focus. OCR is used only when the app
+  describes nothing.
+
+Apps that draw their own content (CAD canvases, game views) describe little or nothing there. The mice
+work there as before. Turn the layer off with `--no-access`; force it for hands with `--input access`.
