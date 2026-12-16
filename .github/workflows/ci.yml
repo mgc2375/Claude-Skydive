@@ -1,0 +1,48 @@
+name: ci
+on:
+  push:
+  pull_request:
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+      # The Windows projects build (not run) here with EnableWindowsTargeting.
+      - run: dotnet build MultiCursor.sln -c Release
+      - run: dotnet test tests/MultiCursor.Tests -c Release --no-build
+
+  windows-package:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+      - uses: microsoft/setup-msbuild@v2
+      - name: Show installed Windows kits
+        shell: pwsh
+        run: Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\Include" -ErrorAction SilentlyContinue | Select-Object Name
+      - name: Build the driver (test-signed)
+        run: msbuild driver\MultiCursorVhf.vcxproj /p:Configuration=Release /p:Platform=x64 /m /nologo
+      - name: Publish the tools
+        shell: pwsh
+        run: |
+          $out = "dist\multi-cursor"
+          foreach ($p in "MultiCursor.Daemon", "MultiCursor.Mcp", "MultiCursor.Installer") {
+            dotnet publish "src\$p" -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o $out
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          New-Item -ItemType Directory -Force "$out\driver" | Out-Null
+          Get-ChildItem -Recurse driver\build\x64\Release | Select-Object FullName
+          Copy-Item driver\build\x64\Release\MultiCursorVhf\* "$out\driver\"
+          Copy-Item driver\build\x64\Release\MultiCursorVhf.cer "$out\driver\"
+          Copy-Item scripts\*.ps1 $out
+          Copy-Item README.md $out
+          Remove-Item "$out\*.pdb" -ErrorAction SilentlyContinue
+      - uses: actions/upload-artifact@v4
+        with:
+          name: multi-cursor-win-x64
+          path: dist/multi-cursor

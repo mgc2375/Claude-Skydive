@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The per-user daemon: owns the real input stream, draws a marker per cursor, and serves
+       clients on 127.0.0.1. Windows only (builds, but cannot run, elsewhere). -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <RootNamespace>MultiCursor.Daemon</RootNamespace>
+    <AssemblyName>multicursord</AssemblyName>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\MultiCursor.Core\MultiCursor.Core.csproj" />
+  </ItemGroup>
+</Project>

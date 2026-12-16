@@ -1,0 +1,12 @@
+bin/
+obj/
+dist/
+*.user
+.vs/
+.idea/
+TestResults/
+packages/
+x64/
+ARM64/
+*.aps
+driver/build/
