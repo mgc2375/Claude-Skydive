@@ -8,7 +8,8 @@ namespace ClaudeSkydive.Mac;
 /// skydived (macOS) [--selftest] [--backend auto|driver|coregraphics] [--cursors N] [--hands N] [--fps N] [--live-dir DIR] [--laya DIR] [--no-laya]
 ///                  [--no-live] [--input auto|direct|access|real] [--no-access] [--hide-markers-in-screenshots]
 ///                  [--gestures]                     take webcam gestures from another device (prints the pairing code)
-/// skydived --gestures-send host[:port] --code CODE  the webcam end: send this Mac's hand gestures to that machine
+///                  [--gestures-relay wss://...]   ...and through the Cloudflare relay (saved in gestures.json)
+/// skydived --gestures-send host[:port] | wss://relay --code CODE  the webcam end: send this Mac's hand gestures to that machine
 /// skydived --gesture-code                           print this machine's pairing code
 /// One per user. Needs Accessibility, Screen Recording and Input Monitoring for its app (or the
 /// terminal it runs in): it asks on first start and says plainly which are missing.
@@ -25,7 +26,8 @@ internal static class Program
         try { Sd.sd_version(); }
         catch (DllNotFoundException) { Console.Error.WriteLine("libskydive.dylib is missing next to skydived (build it with native/mac/build.sh)."); return 2; }
         if (Arg("--gestures-send", "") is { Length: > 0 } target)
-            return GestureServer.Run(target, Arg("--code", ""), Arg("--name", Environment.MachineName), !args.Contains("--no-mirror"));
+            return GestureServer.Run(target, Arg("--code", ""), Arg("--name", Environment.MachineName), !args.Contains("--no-mirror"),
+                Arg("--relay-token", "") is { Length: > 0 } rt ? rt : null);
         if (args.Contains("--gesture-code")) { Console.WriteLine(GestureSettings.LoadOrCreate().Code); return 0; }
         if (args.Contains("--version")) { Console.WriteLine($"claude-skydive for macOS, helper v{Sd.sd_version()}"); return 0; }
 
@@ -101,6 +103,7 @@ internal static class Program
         if (args.Contains("--gestures"))
         {
             var gs = GestureSettings.LoadOrCreate();
+            if (Arg("--gestures-relay", "") is { Length: > 0 } relay) { gs.Relay = relay; gs.Save(); }
             gestures = new GestureReceiver(arbiter, pipeline?.Hub, Sd.Displays, gs);
             gestures.Start();
             Console.WriteLine($"Gestures: listening on port {gs.Port}. Pairing code: {gs.Code}");

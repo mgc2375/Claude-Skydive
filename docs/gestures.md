@@ -24,7 +24,34 @@ camera -> hand tracking -> gestures  ======>  skydived --gestures -> your cursor
    - The first time, it downloads the two hand models (about 8 MB) and asks for camera access.
 
 The two machines need a network path for port 7311: same office network, VPN or Tailscale. If the
-PC's firewall asks, allow skydived on private networks.
+PC's firewall asks, allow skydived on private networks. **Or use the Cloudflare relay** (below), which
+needs no open port or VPN at all.
+
+## Through your Cloudflare account (the relay)
+
+Both machines connect out to a small Worker in your Cloudflare account over HTTPS on port 443, so
+office firewalls do not get in the way. The Worker passes messages between them. They stay encrypted
+end to end with the pairing code, so Cloudflare only ever carries ciphertext, and the room name is
+derived from the code's slow key, so it does not reveal the code.
+
+1. **Deploy the Worker from git.** In the Cloudflare dashboard, go to Workers & Pages > Create >
+   Import a repository, choose the Claude-Skydive repository, and set:
+   - **Root directory:** `relay`
+   - **Deploy command:** `npx wrangler deploy` (the default)
+
+   Every push to `main` redeploys it. Its address is `https://claude-skydive-relay.<your-subdomain>.workers.dev`.
+   Optional: in the Worker's Settings > Variables and Secrets, add a secret `RELAY_TOKEN`; the relay
+   then refuses connections without it.
+2. **On the office PC:** start `skydived --gestures --gestures-relay wss://claude-skydive-relay.<your-subdomain>.workers.dev`.
+   The relay is saved in `gestures.json`, so `--gestures` alone is enough after that. With a token,
+   also put `"relay_token": "..."` in `gestures.json`.
+3. **On the Mac:** `skydived --gestures-send wss://claude-skydive-relay.<your-subdomain>.workers.dev --code K7QDM-2XPRT`
+   (plus `--relay-token ...` if you set one).
+
+Measured with the Worker running locally (`wrangler dev`): connected and paired in about 0.3 s, and
+each gesture through the relay in about 20 ms. Over the internet, add the trip to Cloudflare's nearest
+edge from each machine, usually 10 to 40 ms. Durable Objects with WebSocket hibernation keep idle
+rooms almost free; this fits the Workers free plan for one person's use.
 
 ## Gestures
 

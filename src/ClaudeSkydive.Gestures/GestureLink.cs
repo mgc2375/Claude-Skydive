@@ -164,6 +164,9 @@ public sealed class GestureSender : IDisposable
 {
     private readonly string _host;
     private readonly int _port;
+    private readonly string _code;
+    private readonly string? _relayToken;
+    private RelayConnection? _relayConn;
     private readonly byte[] _key;
     private readonly string _device;
     private GestureLink.Channel? _channel;
@@ -171,9 +174,29 @@ public sealed class GestureSender : IDisposable
     public string? Status { get; private set; } = "not connected yet";
     public event Action<string>? Said;
 
-    public GestureSender(string host, int port, string code, string device)
+    /// <summary>host and port of the receiver, or a relay URL (wss://...) as host.</summary>
+    public GestureSender(string host, int port, string code, string device, string? relayToken = null)
     {
-        _host = host; _port = port; _key = GestureLink.KeyFrom(code); _device = device;
+        _host = host; _port = port; _code = code; _key = GestureLink.KeyFrom(code); _device = device; _relayToken = relayToken;
+    }
+
+    private string Where => GestureRelay.IsRelay(_host) ? $"the relay {_host}" : $"{_host}:{_port}";
+
+    /// <summary>Through the relay: join the room, wait until the receiver is there, then the same handshake.</summary>
+    private async Task<GestureLink.Channel> ConnectRelayAsync(CancellationToken ct)
+    {
+        _relayConn?.Dispose();
+        var conn = new RelayConnection();
+        _relayConn = conn;
+        var here = new TaskCompletionSource<RelayStream>(TaskCreationOptions.RunContinuationsAsynchronously);
+        conn.PeerHere += s => here.TrySetResult(s);
+        conn.PeerAbsent += () => here.TrySetException(new IOException("the other machine is not connected to the relay (is its skydived running with gestures on?)"));
+        conn.PeerLeft += () => Drop("the other machine left the relay");
+        await conn.ConnectAsync(GestureRelay.RoomUri(_host, _code, "sender", _relayToken), ct).ConfigureAwait(false);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromSeconds(10));
+        var stream = await here.Task.WaitAsync(timeout.Token).ConfigureAwait(false);
+        return await GestureLink.ConnectAsync(stream, _key, _device, ct).ConfigureAwait(false);
     }
 
     public async Task SendAsync(IReadOnlyList<GestureEvent> events, CancellationToken ct)
@@ -184,7 +207,7 @@ public sealed class GestureSender : IDisposable
             var ch = await EnsureAsync(ct).ConfigureAwait(false);
             if (ch is null) return; // not reachable right now: the next frame tries again
             try { await ch.SendAsync(GestureLink.ToMessage(events), ct).ConfigureAwait(false); return; }
-            catch (IOException) { Drop("connection lost; reconnecting"); }
+            catch (Exception ex) when (ex is IOException or System.Net.WebSockets.WebSocketException) { Drop("connection lost; reconnecting"); }
         }
     }
 
@@ -198,6 +221,24 @@ public sealed class GestureSender : IDisposable
         try
         {
             if (_channel is not null) return _channel;
+            if (GestureRelay.IsRelay(_host))
+            {
+                try
+                {
+                    _channel = await ConnectRelayAsync(ct).ConfigureAwait(false);
+                    Status = $"connected through {Where}";
+                    Said?.Invoke(Status);
+                    return _channel;
+                }
+                catch (Exception ex) when (ex is System.Net.WebSockets.WebSocketException or IOException or OperationCanceledException or CryptographicException or TimeoutException)
+                {
+                    if (ct.IsCancellationRequested) throw;
+                    Status = $"cannot reach the other machine through {Where}: {(ex is OperationCanceledException or TimeoutException ? "no answer" : ex.Message)}";
+                    Said?.Invoke(Status);
+                    _nextTry = DateTime.UtcNow + TimeSpan.FromSeconds(ex is CryptographicException ? 10 : 3);
+                    return null;
+                }
+            }
             var tcp = new TcpClient { NoDelay = true };
             try
             {
@@ -230,7 +271,7 @@ public sealed class GestureSender : IDisposable
         Said?.Invoke(why);
     }
 
-    public void Dispose() => _channel?.Dispose();
+    public void Dispose() { _channel?.Dispose(); _relayConn?.Dispose(); }
 }
 
 /// <summary>The receiving end: listens, accepts paired senders, hands their events on.</summary>

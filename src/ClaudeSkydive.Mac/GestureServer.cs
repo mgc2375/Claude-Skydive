@@ -7,7 +7,7 @@ using ClaudeSkydive.Mac.Native;
 namespace ClaudeSkydive.Mac;
 
 /// <summary>
-/// skydived --gestures-send host[:port] --code XXXXX-XXXXX [--name this-mac] [--no-mirror]
+/// skydived --gestures-send host[:port] | wss://relay --code XXXXX-XXXXX [--relay-token T] [--name this-mac] [--no-mirror]
 /// The webcam end: camera -> hand tracking -> gestures -> the encrypted link to the machine being
 /// controlled (its skydived runs with --gestures and shows the pairing code). Runs until Ctrl+C.
 /// </summary>
@@ -15,17 +15,17 @@ internal static class GestureServer
 {
     private static Sd.FrameCallback? _frames; // kept alive while the camera holds it
 
-    public static int Run(string target, string code, string device, bool mirror)
+    public static int Run(string target, string code, string device, bool mirror, string? relayToken)
     {
-        var (host, port) = target.LastIndexOf(':') is var i and > 0 && int.TryParse(target[(i + 1)..], out var p)
-            ? (target[..i], p) : (target, GestureLink.DefaultPort);
-        Console.WriteLine($"Webcam gestures -> {host}:{port} as '{device}'.");
+        var (host, port) = GestureRelay.IsRelay(target) ? (target, 0)
+            : target.LastIndexOf(':') is var i and > 0 && int.TryParse(target[(i + 1)..], out var p) ? (target[..i], p) : (target, GestureLink.DefaultPort);
+        Console.WriteLine($"Webcam gestures -> {(port == 0 ? $"the relay {host}" : $"{host}:{port}")} as '{device}'.");
         string models;
         try { models = HandModels.EnsureAsync(m => Console.WriteLine(m), default).GetAwaiter().GetResult(); }
         catch (Exception ex) { Console.Error.WriteLine($"The hand models could not be fetched: {ex.Message}"); return 2; }
         using var tracker = new HandTracker(Path.Combine(models, HandModels.Palm), Path.Combine(models, HandModels.Hand));
         var recognizer = new GestureRecognizer { Mirror = mirror };
-        using var sender = new GestureSender(host, port, code, device);
+        using var sender = new GestureSender(host, port, code, device, relayToken);
         sender.Said += m => Console.WriteLine($"link: {m}");
 
         // The newest frame only: tracking always works on what the camera sees now.

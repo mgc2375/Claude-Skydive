@@ -19,7 +19,7 @@ public class GestureEndToEndTests
         var screens = () => new List<RectPx> { new(0, 0, 1920, 1080) };
         using var receiver = new GestureReceiver(arbiter, eyes, screens, settings);
         receiver.Start();
-        var port = typeof(GestureReceiver).GetField("_listener", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(receiver) is GestureListener l ? l.Port : 0;
+        var port = receiver.Port!.Value;
 
         using var sender = new GestureSender("127.0.0.1", port, "abcde fghjk", "test mac");
         await sender.SendAsync(new[] { new GestureEvent(GestureKind.Move, 0.5, 0.5, Seq: 1) }, default);
@@ -50,7 +50,7 @@ public class GestureEndToEndTests
         var settings = new GestureSettings { Code = "ABCDE-FGHJK", Port = 0, Listen = "127.0.0.1" };
         using var receiver = new GestureReceiver(arbiter, null, () => new List<RectPx> { new(0, 0, 1920, 1080) }, settings);
         receiver.Start();
-        var port = typeof(GestureReceiver).GetField("_listener", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(receiver) is GestureListener l ? l.Port : 0;
+        var port = receiver.Port!.Value;
         using var sender = new GestureSender("127.0.0.1", port, "WRONG-CODE2", "intruder");
         await sender.SendAsync(new[] { new GestureEvent(GestureKind.Down, 0.5, 0.5, Seq: 1) }, default);
         await Task.Delay(300);

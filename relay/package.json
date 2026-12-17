@@ -1,0 +1,12 @@
+{
+  "name": "claude-skydive-relay",
+  "private": true,
+  "description": "Gesture relay for claude-skydive (Cloudflare Worker + Durable Object).",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy"
+  },
+  "devDependencies": {
+    "wrangler": "^4"
+  }
+}

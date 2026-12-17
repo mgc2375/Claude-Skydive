@@ -15,8 +15,17 @@ jobs:
       # The Windows projects build (not run) here with EnableWindowsTargeting.
       - run: dotnet build ClaudeSkydive.sln -c Release
       - run: dotnet test tests/ClaudeSkydive.Tests -c Release --no-build
-      # Webcam gestures: recognizer, encrypted device link, receiver (the real-model test runs where HAND_MODELS is set).
-      - run: dotnet test tests/ClaudeSkydive.Gestures.Tests -c Release --no-build
+      # Webcam gestures: recognizer, encrypted device link, receiver - and through the Cloudflare relay,
+      # run locally in Cloudflare's own Workers runtime (wrangler dev).
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: cd relay && npm install --no-audit --no-fund
+      - name: Gesture tests (direct and through the relay)
+        run: |
+          (cd relay && npx wrangler dev --port 8787 --ip 127.0.0.1 > /tmp/wrangler.log 2>&1 &)
+          for i in $(seq 1 60); do curl -s http://127.0.0.1:8787/ | grep -q relay && break; sleep 2; done
+          GESTURE_RELAY=ws://127.0.0.1:8787 dotnet test tests/ClaudeSkydive.Gestures.Tests -c Release --no-build
       # The in-app context hook is native Windows code: check it compiles cleanly (MinGW, warnings as errors).
       - run: sudo apt-get install -y -q gcc-mingw-w64-x86-64 > /dev/null
       - run: x86_64-w64-mingw32-gcc -O2 -Wall -Wextra -Werror -Wno-cast-function-type -shared -o /tmp/mchook.dll native/mchook/mchook.c -luser32 -lpsapi

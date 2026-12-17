@@ -10,6 +10,7 @@ namespace ClaudeSkydive.Daemon;
 ///              [--input auto|direct|concurrent|access|real]   how hands' clicks reach apps (default auto)
 ///              [--no-access]   do not use the apps' accessibility layer (UI Automation)
 ///              [--gestures]    take webcam gestures from another device (pairing code: skydived --gesture-code)
+///              [--gestures-relay wss://...]   ...also through the Cloudflare relay (saved in gestures.json)
 /// One per user session. Start it once; every agent's MCP server connects to it.
 /// </summary>
 internal static class Program
@@ -118,6 +119,7 @@ internal static class Program
             try
             {
                 var gs = Host.GestureSettings.LoadOrCreate();
+                if (Arg("--gestures-relay", "") is { Length: > 0 } relay) { gs.Relay = relay; gs.Save(); }
                 gestures = new Host.GestureReceiver(arbiter, pipeline?.Hub, ScreenCapture.Monitors, gs);
                 gestures.Start();
             }

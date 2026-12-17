@@ -17,6 +17,16 @@ public sealed class GestureSettings
     public int Monitor { get; set; }
     /// <summary>Where to listen: 0.0.0.0 for every network (LAN, VPN, Tailscale); a specific address to narrow it.</summary>
     public string Listen { get; set; } = "0.0.0.0";
+    /// <summary>The Cloudflare relay (wss://claude-skydive-relay.YOU.workers.dev): reach this machine through it, no open port needed.</summary>
+    public string? Relay { get; set; }
+    /// <summary>The relay's RELAY_TOKEN secret, if it was set.</summary>
+    public string? RelayToken { get; set; }
+
+    public void Save()
+    {
+        Directory.CreateDirectory(DaemonInfo.Directory);
+        File.WriteAllText(FilePath, JsonSerializer.Serialize(this, Options));
+    }
 
     [JsonIgnore] public static string FilePath => Path.Combine(DaemonInfo.Directory, "gestures.json");
     private static readonly JsonSerializerOptions Options = new() { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower, WriteIndented = true, PropertyNameCaseInsensitive = true };
@@ -30,8 +40,7 @@ public sealed class GestureSettings
         if (string.IsNullOrWhiteSpace(s.Code))
         {
             s.Code = GestureLink.NewCode();
-            Directory.CreateDirectory(DaemonInfo.Directory);
-            File.WriteAllText(FilePath, JsonSerializer.Serialize(s, Options));
+            s.Save();
         }
         return s;
     }
@@ -170,7 +179,8 @@ public sealed class GestureSink : IDisposable
 /// <summary>Listening for gestures from other devices: the link plus the sink, from gestures.json.</summary>
 public sealed class GestureReceiver : IDisposable
 {
-    private readonly GestureListener _listener;
+    private readonly GestureListener? _listener;
+    private readonly GestureRelayReceiver? _relay;
     private readonly GestureSink _sink;
     public GestureSettings Settings { get; }
 
@@ -186,19 +196,34 @@ public sealed class GestureReceiver : IDisposable
         }
         _sink = new GestureSink(arbiter, eyes, Screen, settings.Mode != "hand");
         _sink.Said += m => { Log.Info($"Gestures: {m}"); eyes?.Add(PerceptionEvent.Note, $"gestures: {m}"); };
-        _listener = new GestureListener(IPAddress.Parse(settings.Listen), settings.Port, settings.Code, _sink.OnEvent);
-        _listener.Said += m => { Log.Info($"Gestures: {m}"); eyes?.Add(PerceptionEvent.Note, $"gestures: {m}"); };
+        void Say(string m) { Log.Info($"Gestures: {m}"); eyes?.Add(PerceptionEvent.Note, $"gestures: {m}"); }
+        // Direct (LAN, VPN, Tailscale) unless "listen" is "off"; and through the relay when one is set.
+        if (!string.Equals(settings.Listen, "off", StringComparison.OrdinalIgnoreCase))
+        {
+            _listener = new GestureListener(IPAddress.Parse(settings.Listen), settings.Port, settings.Code, _sink.OnEvent);
+            _listener.Said += Say;
+        }
+        if (!string.IsNullOrWhiteSpace(settings.Relay))
+        {
+            _relay = new GestureRelayReceiver(settings.Relay, settings.Code, settings.RelayToken, _sink.OnEvent);
+            _relay.Said += Say;
+        }
     }
+
+    public int? Port => _listener?.Port;
 
     public void Start()
     {
-        _listener.Start();
-        Log.Info($"Gestures: listening on {Settings.Listen}:{_listener.Port} (mode {Settings.Mode}); pairing code {Settings.Code}.");
+        _listener?.Start();
+        _relay?.Start();
+        Log.Info($"Gestures: {(_listener is null ? "" : $"listening on {Settings.Listen}:{_listener.Port}; ")}" +
+                 $"{(_relay is null ? "" : $"through the relay {Settings.Relay}; ")}mode {Settings.Mode}; pairing code {Settings.Code}.");
     }
 
     public void Dispose()
     {
-        _listener.Dispose();
+        _listener?.Dispose();
+        _relay?.Dispose();
         _sink.Dispose();
     }
 }
