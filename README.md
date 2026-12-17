@@ -333,7 +333,7 @@ One Claude leads, others help, and the hands are shared between them.
 
 ## macOS
 
-The same system runs on a Mac (macOS 13+, ScreenCaptureKit captures on 14+). The brains, job board,
+The same system runs on a Mac (macOS 13+; ScreenCaptureKit captures on 14+). The brains, job board,
 Laya, teams, playbooks, routines and Claude tools are shared code (`ClaudeSkydive.Host`). Only the
 parts that touch the screen differ:
 
