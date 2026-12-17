@@ -15,7 +15,7 @@ internal static class GestureServer
 {
     private static Sd.FrameCallback? _frames; // kept alive while the camera holds it
 
-    public static int Run(string target, string code, string device, bool mirror, string? relayToken, bool laser = false, int gazePort = 0)
+    public static int Run(string target, string code, string device, bool mirror, string? relayToken, bool laser = false, int gazePort = 0, bool headAim = false)
     {
         var (host, port) = GestureRelay.IsRelay(target) ? (target, 0)
             : target.LastIndexOf(':') is var i and > 0 && int.TryParse(target[(i + 1)..], out var p) ? (target[..i], p) : (target, GestureLink.DefaultPort);
@@ -30,7 +30,10 @@ internal static class GestureServer
         // Look and pinch: the glasses app on this Mac reports where the head points on the PC's picture.
         using var gaze = gazePort > 0 ? new GazeLink(gazePort) : null;
         var look = gaze is null ? null : new LookAndPinch();
-        if (gaze is not null) Console.WriteLine($"Look and pinch: gaze on 127.0.0.1:{gaze.Port}; your head aims, your hand fine-tunes and clicks.");
+        // By default the hand alone drives the pointer and the head only moves the display; --head-aim lets the head aim too.
+        if (gaze is not null) Console.WriteLine(headAim
+            ? $"Look and pinch: gaze on 127.0.0.1:{gaze.Port}; your head aims, your hand fine-tunes and clicks."
+            : $"Glasses: linked on 127.0.0.1:{gaze.Port}; your hand drives the pointer, your head only moves the display.");
 
         // Holo mode (with the glasses app): the Revit model comes over the same link and is handled on the Mac.
         using var holo = gaze is null ? null : new HoloLocal();
@@ -82,10 +85,17 @@ internal static class GestureServer
         using var head = gaze is null ? null : HeadTrackServer.Attach(HeadLink.DefaultPort);
         if (Sd.sd_camera_start(640, 480, _frames) != 0) { Console.Error.WriteLine($"Camera: {Sd.LastError}"); return 2; }
         Console.WriteLine($"Camera on; tracking on {tracker.Device}. Show your hand. Ctrl+C to stop.");
-        Console.WriteLine("  knuckles move the pointer | pinch thumb+index: click / drag | thumb+middle: right click");
-        Console.WriteLine("  two fingers up, move up/down: scroll | open palm (hold): pause agents | fist (hold): stop");
-        Console.WriteLine("  point with your index and hold still: show Claude what you mean");
-        Console.WriteLine($"  rock sign (index + pinky up), held: laser pointer {(laser ? "off" : "on")} - fingertip is the laser, pinch draws");
+        Console.WriteLine("  Gestures (deliberate only: moving an open hand just moves the pointer):");
+        Console.WriteLine("    move your hand ........ sweeps the pointer: slow = fine, quick flick = across the screen");
+        Console.WriteLine("    hand leaves camera .... pointer stays where it is; bring it back anywhere");
+        Console.WriteLine("    pinch thumb + index ... left click; hold the pinch and move to drag");
+        Console.WriteLine("    pinch thumb + middle .. right click");
+        Console.WriteLine("    two fingers up ........ scroll: move the hand up or down");
+        Console.WriteLine("    index pointing, still . show Claude this spot (0.8 s)");
+        Console.WriteLine("    open palm, held still 0.6 s .. pause / resume the agents");
+        Console.WriteLine("    fist, held still 1 s ......... emergency stop");
+        Console.WriteLine($"    rock sign, held ....... laser pointer {(laser ? "off" : "on")} (fingertip = laser, pinch draws)");
+        if (gaze is not null) Console.WriteLine("    both hands two fingers up, held .. glasses: window <-> holo");
 
         using var stop = new CancellationTokenSource();
         Console.CancelKeyPress += (_, e) => { e.Cancel = true; stop.Cancel(); };
@@ -128,7 +138,7 @@ internal static class GestureServer
             }
             if (!holoOn && look is not null && gaze is not null)
             {
-                events = look.Map(events, recognizer.LastX, recognizer.LastY, gaze.Latest, DateTime.UtcNow);
+                events = look.Map(events, recognizer.LastX, recognizer.LastY, headAim ? gaze.Latest : null, DateTime.UtcNow);
                 if (look.HasPointer && hand is not null) gaze.SendAim(look.Pointer.X, look.Pointer.Y, look.State);
             }
             if (events.Count > 0) sender.SendAsync(events, stop.Token).GetAwaiter().GetResult();

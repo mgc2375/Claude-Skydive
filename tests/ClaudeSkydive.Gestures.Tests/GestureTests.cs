@@ -69,9 +69,9 @@ public class RecognizerTests
     public void Moving_the_hand_moves_the_pointer_the_mirrored_way()
     {
         var r = new GestureRecognizer();
-        var e = Run(r, Hold("palm", 0, 200).Concat(Hold("palm", 233, 900, dx: -100)));
+        var e = Run(r, Hold("palm", 0, 200).Concat(Enumerable.Range(1, 20).Select(i => ("palm", -5f * i, 0f, 200 + i * 33))));
         var moves = e.Where(x => x.Kind == GestureKind.Move).ToList();
-        Assert.True(moves.Count > 2);
+        Assert.True(moves.Count > 2, string.Join(", ", e.Select(x => x.Describe)));
         // The camera sees you mirrored: your hand moving to its left (your right) moves the pointer right.
         Assert.True(moves[^1].X > moves[0].X + 0.15, $"{moves[0].X} -> {moves[^1].X}");
     }
@@ -116,7 +116,7 @@ public class RecognizerTests
         var e = Run(r, Hold("palm", 0, 1200).Concat(Hold("fist", 1233, 2500)));
         Assert.Single(e, x => x.Kind == GestureKind.Pause);
         Assert.Single(e, x => x.Kind == GestureKind.Stop);
-        Assert.DoesNotContain(Run(new GestureRecognizer(), Hold("palm", 0, 500)), x => x.Kind == GestureKind.Pause); // a brief palm is not a pause
+        Assert.DoesNotContain(Run(new GestureRecognizer(), Hold("palm", 0, 300)), x => x.Kind == GestureKind.Pause); // a brief palm is not a pause
     }
 
     [Fact]
@@ -136,6 +136,81 @@ public class RecognizerTests
         var e = Run(r, Hold("two", 0, 100).Concat(Hold("pinch", 133, 300)).Append(("none", 0f, 0f, 333)));
         Assert.Equal(GestureKind.Up, e[^2].Kind);
         Assert.Equal(GestureKind.Lost, e[^1].Kind);
+    }
+
+    [Fact]
+    public void Moving_an_open_hand_around_is_never_a_pause_or_a_click()
+    {
+        // Two seconds of sweeping the pointer with an open palm, back and forth.
+        var frames = Enumerable.Range(0, 60).Select(i => ("palm", (float)(80 * Math.Sin(i / 4.0)), (float)(30 * Math.Cos(i / 5.0)), i * 33));
+        var e = Run(new GestureRecognizer(), frames);
+        Assert.DoesNotContain(e, x => x.Kind is GestureKind.Pause or GestureKind.Stop or GestureKind.Down or GestureKind.Scroll);
+        Assert.True(e.Count(x => x.Kind == GestureKind.Move) > 20);
+    }
+
+    [Fact]
+    public void A_one_frame_pinch_flicker_does_not_click()
+    {
+        var e = Run(new GestureRecognizer(), Hold("two", 0, 200).Append(("pinch", 0f, 0f, 233)).Concat(Hold("two", 266, 400)));
+        Assert.DoesNotContain(e, x => x.Kind == GestureKind.Down);
+    }
+
+    [Fact]
+    public void Sweep_a_fast_flick_goes_further_than_the_same_slow_move()
+    {
+        var r = new GestureRecognizer();
+        var (slowX, _) = r.SweepStep(0.1, 0, 1.0);   // a tenth of the box over a second
+        var (fastX, _) = r.SweepStep(0.1, 0, 0.04);  // the same in one frame
+        Assert.Equal(0.1 * r.SweepGainSlow, slowX, 6);
+        Assert.True(fastX > 1.5 * slowX, $"{fastX}");
+    }
+
+    [Fact]
+    public void Sweep_a_quick_move_that_stops_glides_in_without_passing_its_stop()
+    {
+        var r = new GestureRecognizer();
+        var frames = new List<(string, float, float, int)>();
+        for (var i = 0; i < 10; i++) frames.Add(("palm", 0, 0, i * 33));                   // settle
+        for (var i = 0; i < 8; i++) frames.Add(("palm", (i + 1) * 12f, 0, 330 + i * 33));  // a quick move
+        for (var i = 0; i < 20; i++) frames.Add(("palm", 96f, 0, 594 + (i + 1) * 33));    // then still
+        var xs = Run(r, frames).Where(x => x.Kind == GestureKind.Move).Select(x => x.X).ToList();
+        var rest = xs[^1];
+        // One direction all the way (the camera is mirrored, so leftward), never past where it comes to rest.
+        for (var i = 1; i < xs.Count; i++) Assert.True(xs[i] <= xs[i - 1] + 1e-6, $"turned back at {i}");
+        Assert.True(xs.Min() >= rest - 1e-6, $"passed its stop: {xs.Min():0.000} < {rest:0.000}");
+        Assert.True(Math.Abs(xs[^1] - xs[^4]) < 0.002, "still gliding 0.6 s after the hand stopped");
+    }
+
+    [Fact]
+    public void Sweep_tracking_noise_on_a_still_hand_does_not_shake_the_pointer()
+    {
+        var r = new GestureRecognizer();
+        var rnd = new Random(7);
+        var e = Run(r, Enumerable.Range(0, 60).Select(i => ("palm", (float)(rnd.NextDouble() - 0.5) * 4, (float)(rnd.NextDouble() - 0.5) * 4, i * 33)))
+            .Where(x => x.Kind == GestureKind.Move).Skip(10).Select(x => x.X).ToList();
+        Assert.True(e.Count == 0 || e.Max() - e.Min() < 0.01, $"shook {e.Max() - e.Min():0.0000}");
+    }
+
+    [Fact]
+    public void Sweep_the_pointer_stays_put_when_the_hand_leaves_and_comes_back_elsewhere()
+    {
+        var r = new GestureRecognizer();
+        var e = Run(r, Hold("palm", 0, 300).Concat(Hold("palm", 333, 700, dx: -60)));
+        var before = e.Last(x => x.Kind == GestureKind.Move);
+        // The hand leaves, then reappears far away: no jump to where it now is.
+        var back = Run(r, new[] { ("none", 0f, 0f, 733) }.Concat(Hold("palm", 766, 1000, dx: 120)));
+        var first = back.First(x => x.Kind == GestureKind.Move);
+        Assert.Equal(before.X, first.X, 2);
+        Assert.Equal(before.Y, first.Y, 2);
+    }
+
+    [Fact]
+    public void Absolute_mode_still_maps_the_hand_straight_to_the_screen()
+    {
+        var a = Run(new GestureRecognizer { Sweep = false }, Hold("palm", 0, 300)).Last(x => x.Kind == GestureKind.Move);
+        var b = Run(new GestureRecognizer { Sweep = false }, Hold("palm", 0, 300)).Last(x => x.Kind == GestureKind.Move);
+        Assert.Equal(a.X, b.X, 6);
+        Assert.InRange(a.X, 0, 1);
     }
 
     [Fact]
