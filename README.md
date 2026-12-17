@@ -246,11 +246,12 @@ Optional `CLAUDE_SKYDIVE_COLOR` (e.g. `#3E63DD`). Start `skydived.exe` before th
 ```
 skydived.exe [--backend auto|driver|sendinput] [--cursors N] [--hide-markers-in-screenshots]
                  [--hands N] [--fps N] [--live-dir DIR] [--laya DIR] [--no-laya] [--no-live]
-                 [--input auto|direct|concurrent|real]
+                 [--input auto|direct|concurrent|real] [--gestures] [--voice]
 ```
 
 * `--cursors` sets the cursor count for the SendInput backend; the driver backend uses the driver's count.
 * `--hide-markers-in-screenshots` keeps the markers visible to you but out of agents' screenshots.
+* `--voice` turns on voice dictation: hold right Ctrl, talk, let go (see below).
 
 Files are in `%LOCALAPPDATA%\ClaudeSkydive`:
 * `daemon.json`: the port and a per-run secret.
@@ -261,6 +262,7 @@ Files are in `%LOCALAPPDATA%\ClaudeSkydive`:
 ```
 dotnet build ClaudeSkydive.sln -c Release      # any OS (the Windows projects build with EnableWindowsTargeting)
 dotnet test tests/ClaudeSkydive.Tests          # any OS
+dotnet test tests/ClaudeSkydive.Voice.Tests    # any OS (a stand-in speech service runs on localhost)
 msbuild driver\ClaudeSkydiveVhf.vcxproj /p:Configuration=Release /p:Platform=x64   # Windows + WDK
 ```
 
@@ -398,3 +400,11 @@ a fist stops them. Pointing at something and holding still shows Claude exactly 
 
 Hand tracking (MediaPipe's models on ONNX Runtime) runs on the camera machine. Only gestures cross
 the network, encrypted with a pairing code. See `docs/gestures.md`.
+
+## Voice dictation
+
+Hold a key (right Ctrl on Windows, fn on a Mac), talk, let go: what you said is typed where you are, like
+Wispr Flow. A small caption shows the words while you talk. NVIDIA's free hosted speech models do the listening
+with your NVIDIA key: live streaming (nemotron-asr-streaming) when your network allows it, and short uploads every
+half second (parakeet-ctc-1.1b) when it does not. "New line", "new paragraph" and "scratch that" work. You can also
+talk on the Mac and have it typed on the office PC over the gestures link. See `docs/voice.md`.

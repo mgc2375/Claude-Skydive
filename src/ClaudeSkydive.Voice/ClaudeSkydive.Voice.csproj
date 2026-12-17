@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Voice dictation: hold a key, talk, let go, the words are typed. Speech is turned into text by
+       NVIDIA's hosted models (live over gRPC, or short HTTPS uploads as the fallback). Platform-neutral:
+       each daemon supplies the microphone, the key and the caption.
+       The proto also makes the server side, for the tests' stand-in service. -->
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <RootNamespace>ClaudeSkydive.Voice</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="ClaudeSkydive.Voice.Tests" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\ClaudeSkydive.Core\ClaudeSkydive.Core.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Grpc.Net.Client" Version="2.67.0" />
+    <PackageReference Include="Google.Protobuf" Version="3.29.3" />
+    <PackageReference Include="Grpc.Tools" Version="2.68.1" PrivateAssets="All" />
+    <Protobuf Include="riva_asr.proto" GrpcServices="Both" />
+  </ItemGroup>
+</Project>

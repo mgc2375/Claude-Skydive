@@ -340,8 +340,7 @@ SD_API void sd_key(int pid, int keycode, int down, int mods, int64_t marker) {
     post(pid, e, marker);
 }
 
-SD_API void sd_text(int pid, const char *utf8, int64_t marker) {
-    NSString *s = [NSString stringWithUTF8String:utf8 ?: ""];
+static void text_run(int pid, NSString *s, int64_t marker) {
     // Up to 20 UTF-16 units per event (the limit apps reliably read).
     for (NSUInteger i = 0; i < s.length; i += 20) {
         NSString *part = [s substringWithRange:NSMakeRange(i, MIN(20, s.length - i))];
@@ -354,6 +353,16 @@ SD_API void sd_text(int pid, const char *utf8, int64_t marker) {
             CGEventSetFlags(e, 0);
             post(pid, e, marker);
         }
+    }
+}
+
+SD_API void sd_text(int pid, const char *utf8, int64_t marker) {
+    NSString *s = [[NSString stringWithUTF8String:utf8 ?: ""] stringByReplacingOccurrencesOfString:@"\r\n" withString:@"\n"];
+    // A new line is the Return key (a "\n" character is not a new line to every app).
+    NSArray<NSString *> *lines = [s componentsSeparatedByString:@"\n"];
+    for (NSUInteger l = 0; l < lines.count; l++) {
+        if (l > 0) { sd_key(pid, 36 /* return */, 1, 0, marker); sd_key(pid, 36, 0, 0, marker); }
+        text_run(pid, lines[l], marker);
     }
 }
 
@@ -1161,6 +1170,190 @@ SD_API void sd_camera_stop(void) {
     [g_session stopRunning];
     g_session = nil;
     g_camera = nil;
+}
+
+// ============================================================== voice: microphone, talk key, caption
+
+static AVAudioEngine *g_audio;
+static sd_audio_cb g_audioCb;
+
+SD_API int sd_mic_access(int request) {
+    AVAuthorizationStatus s = [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio];
+    if (s == AVAuthorizationStatusAuthorized) return 1;
+    if (s != AVAuthorizationStatusNotDetermined || !request) return 0;
+    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+    __block BOOL granted = NO;
+    [AVCaptureDevice requestAccessForMediaType:AVMediaTypeAudio completionHandler:^(BOOL ok) { granted = ok; dispatch_semaphore_signal(sem); }];
+    dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 60 * NSEC_PER_SEC));
+    return granted ? 1 : 0;
+}
+
+SD_API int sd_mic_start(sd_audio_cb cb) {
+    clear_err();
+    if (g_audio) return 0;
+    if (!sd_mic_access(1)) { set_err(@"the microphone is not allowed for this app (System Settings > Privacy & Security > Microphone)"); return 1; }
+    AVAudioEngine *engine = [AVAudioEngine new];
+    AVAudioInputNode *input = engine.inputNode;
+    AVAudioFormat *inFmt = [input outputFormatForBus:0];
+    if (inFmt.sampleRate <= 0 || inFmt.channelCount == 0) { set_err(@"no microphone found"); return 2; }
+    // What the speech models take: 16 kHz, mono, 16-bit.
+    AVAudioFormat *speech = [[AVAudioFormat alloc] initWithCommonFormat:AVAudioPCMFormatInt16 sampleRate:16000 channels:1 interleaved:YES];
+    AVAudioConverter *conv = [[AVAudioConverter alloc] initFromFormat:inFmt toFormat:speech];
+    if (!conv) { set_err(@"the microphone's sound cannot be converted for speech"); return 3; }
+    g_audioCb = cb;
+    // About 100 ms a block.
+    AVAudioFrameCount block = (AVAudioFrameCount)(inFmt.sampleRate / 10);
+    [input installTapOnBus:0 bufferSize:block format:inFmt block:^(AVAudioPCMBuffer *buf, AVAudioTime *when) {
+        AVAudioFrameCount cap = (AVAudioFrameCount)(buf.frameLength * 16000.0 / inFmt.sampleRate) + 32;
+        AVAudioPCMBuffer *out = [[AVAudioPCMBuffer alloc] initWithPCMFormat:speech frameCapacity:cap];
+        __block BOOL given = NO;
+        NSError *err = nil;
+        [conv convertToBuffer:out error:&err withInputFromBlock:^AVAudioBuffer *(AVAudioPacketCount n, AVAudioConverterInputStatus *status) {
+            if (given) { *status = AVAudioConverterInputStatus_NoDataNow; return nil; }
+            given = YES;
+            *status = AVAudioConverterInputStatus_HaveData;
+            return buf;
+        }];
+        sd_audio_cb f = g_audioCb;
+        if (out.frameLength > 0 && f) f(out.int16ChannelData[0], (int)out.frameLength);
+    }];
+    [engine prepare];
+    NSError *e = nil;
+    if (![engine startAndReturnError:&e]) {
+        [input removeTapOnBus:0];
+        set_err(e.localizedDescription ?: @"the microphone could not be started");
+        return 4;
+    }
+    g_audio = engine;
+    return 0;
+}
+
+SD_API void sd_mic_stop(void) {
+    if (!g_audio) return;
+    [g_audio.inputNode removeTapOnBus:0];
+    [g_audio stop];
+    g_audio = nil;
+    g_audioCb = NULL;
+}
+
+static sd_tap_cb g_talkCb;
+static int g_talkKey;
+static int g_talkHeld;
+static CFMachPortRef g_talkTap;
+
+/// The device-specific flag of a modifier key (left and right told apart), or 0 for an ordinary key.
+static CGEventFlags talk_flag(int keycode) {
+    switch (keycode) {
+        case 63: return kCGEventFlagMaskSecondaryFn; // fn / globe
+        case 61: return 0x40;    // right option
+        case 58: return 0x20;    // left option
+        case 54: return 0x10;    // right command
+        case 62: return 0x2000;  // right control
+        case 60: return 0x04;    // right shift
+        default: return 0;
+    }
+}
+
+static CGEventRef on_talk(CGEventTapProxy proxy, CGEventType type, CGEventRef e, void *ctx) {
+    if (type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput) {
+        if (g_talkTap) CGEventTapEnable(g_talkTap, true);
+        return e;
+    }
+    if (CGEventGetIntegerValueField(e, kCGEventSourceUserData) == g_marker && g_marker != 0) return e; // our own typing
+    int key = (int)CGEventGetIntegerValueField(e, kCGKeyboardEventKeycode);
+    CGEventFlags flag = talk_flag(g_talkKey);
+    if (type == kCGEventFlagsChanged) {
+        if (flag && key == g_talkKey) {
+            int down = (CGEventGetFlags(e) & flag) != 0;
+            if (down != g_talkHeld) { g_talkHeld = down; g_talkCb(down ? 1 : 0); }
+        } else if (g_talkHeld && key != g_talkKey) {
+            g_talkCb(2); // another modifier with it: a shortcut, not talking
+        }
+        return e;
+    }
+    if (!flag && key == g_talkKey) {
+        if (CGEventGetIntegerValueField(e, kCGKeyboardEventAutorepeat)) return e;
+        int down = type == kCGEventKeyDown;
+        if (down != g_talkHeld) { g_talkHeld = down; g_talkCb(down ? 1 : 0); }
+        return e;
+    }
+    if (type == kCGEventKeyDown && g_talkHeld) g_talkCb(2); // another key while held: a shortcut
+    return e;
+}
+
+SD_API int sd_talk_key(int keycode, sd_tap_cb cb) {
+    clear_err();
+    g_talkCb = cb;
+    g_talkKey = keycode;
+    CGEventMask mask = CGEventMaskBit(kCGEventFlagsChanged) | CGEventMaskBit(kCGEventKeyDown) | CGEventMaskBit(kCGEventKeyUp);
+    g_talkTap = CGEventTapCreate(kCGSessionEventTap, kCGHeadInsertEventTap, kCGEventTapOptionListenOnly, mask, on_talk, NULL);
+    if (!g_talkTap) { set_err(@"cannot watch the keyboard (System Settings > Privacy & Security > Input Monitoring)"); return 0; }
+    NSThread *t = [[NSThread alloc] initWithBlock:^{
+        CFRunLoopSourceRef src = CFMachPortCreateRunLoopSource(NULL, g_talkTap, 0);
+        CFRunLoopAddSource(CFRunLoopGetCurrent(), src, kCFRunLoopCommonModes);
+        CFRelease(src);
+        CGEventTapEnable(g_talkTap, true);
+        CFRunLoopRun();
+    }];
+    t.name = @"claude-skydive talk key";
+    [t start];
+    return 1;
+}
+
+@interface SDCaptionView : NSView
+@property(copy) NSString *text;
+@property int state;
+@end
+
+@implementation SDCaptionView
+- (void)drawRect:(NSRect)dirty {
+    NSRect r = NSInsetRect(self.bounds, 1, 1);
+    [[NSColor colorWithSRGBRed:0.08 green:0.08 blue:0.1 alpha:0.88] setFill];
+    [[NSBezierPath bezierPathWithRoundedRect:r xRadius:r.size.height / 2 yRadius:r.size.height / 2] fill];
+    NSColor *dot = self.state == 0 ? [NSColor colorWithSRGBRed:1 green:0.25 blue:0.25 alpha:1]
+                 : self.state == 1 ? [NSColor colorWithSRGBRed:1 green:0.75 blue:0.2 alpha:1]
+                                   : [NSColor colorWithSRGBRed:0.7 green:0.7 blue:0.7 alpha:1];
+    [dot setFill];
+    CGFloat mid = NSMidY(r);
+    [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(r.origin.x + 16, mid - 6, 12, 12)] fill];
+    NSDictionary *a = @{ NSFontAttributeName : [NSFont systemFontOfSize:17 weight:NSFontWeightMedium],
+                         NSForegroundColorAttributeName : self.state == 2 ? [NSColor colorWithSRGBRed:1 green:0.6 blue:0.6 alpha:1] : NSColor.whiteColor };
+    NSString *t = self.text.length ? self.text : (self.state == 0 ? @"Listening…" : @"…");
+    NSSize sz = [t sizeWithAttributes:a];
+    [t drawAtPoint:NSMakePoint(r.origin.x + 40, mid - sz.height / 2) withAttributes:a];
+}
+@end
+
+static NSPanel *g_caption;
+
+SD_API void sd_caption(const char *utf8, int state) {
+    NSString *text = utf8 ? [NSString stringWithUTF8String:utf8] : nil;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!text) { [g_caption orderOut:nil]; return; }
+        NSScreen *screen = NSScreen.mainScreen ?: NSScreen.screens.firstObject;
+        NSRect vis = screen.visibleFrame;
+        NSDictionary *a = @{ NSFontAttributeName : [NSFont systemFontOfSize:17 weight:NSFontWeightMedium] };
+        // The end of what was said: the newest words stay in view.
+        NSString *shown = text;
+        CGFloat maxW = vis.size.width * 0.6;
+        while (shown.length > 1 && [shown sizeWithAttributes:a].width > maxW - 64) shown = [@"…" stringByAppendingString:[shown substringFromIndex:MIN(shown.length - 1, (NSUInteger)8)]];
+        CGFloat w = MAX(220, MIN(maxW, [(shown.length ? shown : @"Listening…") sizeWithAttributes:a].width + 64)), h = 44;
+        NSRect frame = NSMakeRect(NSMidX(vis) - w / 2, vis.origin.y + 60, w, h);
+        if (!g_caption) {
+            g_caption = [[NSPanel alloc] initWithContentRect:frame styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel backing:NSBackingStoreBuffered defer:NO];
+            g_caption.opaque = NO; g_caption.backgroundColor = NSColor.clearColor; g_caption.ignoresMouseEvents = YES; g_caption.hasShadow = YES;
+            g_caption.level = NSScreenSaverWindowLevel;
+            g_caption.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorStationary | NSWindowCollectionBehaviorFullScreenAuxiliary;
+            g_caption.contentView = [[SDCaptionView alloc] initWithFrame:NSMakeRect(0, 0, w, h)];
+        }
+        [g_caption setFrame:frame display:NO];
+        SDCaptionView *v = (SDCaptionView *)g_caption.contentView;
+        v.frame = NSMakeRect(0, 0, w, h);
+        v.text = shown;
+        v.state = state;
+        v.needsDisplay = YES;
+        [g_caption orderFrontRegardless];
+    });
 }
 
 // ============================================================== self test window

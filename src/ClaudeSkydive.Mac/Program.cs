@@ -11,6 +11,9 @@ namespace ClaudeSkydive.Mac;
 ///                  [--gestures-relay wss://...]   ...and through the Cloudflare relay (saved in gestures.json)
 /// skydived --gestures-send host[:port] | wss://relay --code CODE [--gaze]  the webcam end: send this Mac's hand gestures to that machine
 ///                                                                   (--gaze: look and pinch with rokid-spatial's head tracking)
+///                  [--voice]                        hold the talk key (fn), talk, let go: typed where you are (NVIDIA speech, voice.json)
+/// skydived --gestures-send ... --voice             ...and what you say on this Mac is typed on that machine
+/// skydived --voice-send host[:port] | wss://relay --code CODE   voice only: talk on this Mac, typed on that machine
 /// skydived --gesture-code                           print this machine's pairing code
 /// One per user. Needs Accessibility, Screen Recording and Input Monitoring for its app (or the
 /// terminal it runs in): it asks on first start and says plainly which are missing.
@@ -28,7 +31,9 @@ internal static class Program
         catch (DllNotFoundException) { Console.Error.WriteLine("libskydive.dylib is missing next to skydived (build it with native/mac/build.sh)."); return 2; }
         if (Arg("--gestures-send", "") is { Length: > 0 } target)
             return GestureServer.Run(target, Arg("--code", ""), Arg("--name", Environment.MachineName), !args.Contains("--no-mirror"),
-                Arg("--relay-token", "") is { Length: > 0 } rt ? rt : null, args.Contains("--laser"), GazePort());
+                Arg("--relay-token", "") is { Length: > 0 } rt ? rt : null, args.Contains("--laser"), GazePort(), args.Contains("--voice"));
+        if (Arg("--voice-send", "") is { Length: > 0 } voiceTarget)
+            return VoiceSend(voiceTarget, Arg("--code", ""), Arg("--name", Environment.MachineName), Arg("--relay-token", "") is { Length: > 0 } vrt ? vrt : null);
         if (args.Contains("--gesture-code")) { Console.WriteLine(GestureSettings.LoadOrCreate().Code); return 0; }
         if (args.Contains("--version")) { Console.WriteLine($"claude-skydive for macOS, helper v{Sd.sd_version()}"); return 0; }
 
@@ -117,15 +122,44 @@ internal static class Program
             gestures.Start();
             Console.WriteLine($"Gestures: listening on port {gs.Port}. Pairing code: {gs.Code}");
         }
+        // Voice: hold the talk key, talk, let go - typed here, as you.
+        VoiceTyper? typer = null;
+        Voice.Dictation? dictation = null;
+        if (args.Contains("--voice"))
+        {
+            typer = new VoiceTyper(arbiter);
+            dictation = MacVoiceSetup.Start(typer.Type, "here");
+        }
         Log.Info($"claude-skydive for macOS: {backend.VirtualScreen} ({Sd.Displays().Count} display(s)); accessibility {(ax ? "on" : "OFF")}, screen recording {(screen ? "on" : "OFF")}.");
 
         Console.CancelKeyPress += (_, e) => { e.Cancel = true; Sd.sd_stop(); };
         AppDomain.CurrentDomain.ProcessExit += (_, _) => Sd.sd_stop();
         Sd.sd_run(); // the main thread runs the app (markers) until stopped
+        dictation?.Dispose();
+        typer?.Dispose();
         gestures?.Dispose();
         pipeline?.Dispose();
         driver?.Dispose();
         Log.Info("Exiting.");
+        return 0;
+    }
+
+    /// <summary>Voice only: talk on this Mac, typed on the paired machine (its skydived runs with --gestures).</summary>
+    private static int VoiceSend(string target, string code, string device, string? relayToken)
+    {
+        var (host, port) = Gestures.GestureRelay.IsRelay(target) ? (target, 0)
+            : target.LastIndexOf(':') is var i and > 0 && int.TryParse(target[(i + 1)..], out var p) ? (target[..i], p) : (target, Gestures.GestureLink.DefaultPort);
+        using var sender = new Gestures.GestureSender(host, port, code, device, relayToken);
+        sender.Said += m => Console.WriteLine($"link: {m}");
+        using var dictation = MacVoiceSetup.Start(async text =>
+        {
+            if (!await sender.SendMessageAsync(VoiceMessages.Text(text), default).ConfigureAwait(false))
+                throw new InvalidOperationException($"the other machine cannot be reached ({sender.Status})");
+        }, $"on {target}");
+        if (dictation is null) return 2;
+        _ = sender.SendMessageAsync(new JsonObject { ["t"] = "hello" }, default); // connect now, not on the first word
+        Console.CancelKeyPress += (_, e) => { e.Cancel = true; Sd.sd_stop(); };
+        Sd.sd_run();
         return 0;
     }
 

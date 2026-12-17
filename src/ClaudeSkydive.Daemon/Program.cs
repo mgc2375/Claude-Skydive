@@ -11,6 +11,7 @@ namespace ClaudeSkydive.Daemon;
 ///              [--no-access]   do not use the apps' accessibility layer (UI Automation)
 ///              [--gestures]    take webcam gestures from another device (pairing code: skydived --gesture-code)
 ///              [--gestures-relay wss://...]   ...also through the Cloudflare relay (saved in gestures.json)
+///              [--voice]       hold the talk key (right ctrl), talk, let go: typed where you are (NVIDIA speech, voice.json)
 /// One per user session. Start it once; every agent's MCP server connects to it.
 /// </summary>
 internal static class Program
@@ -126,7 +127,32 @@ internal static class Program
             catch (Exception ex) { Log.Error($"Gestures could not start: {ex.Message}"); }
         }
 
+        // Voice dictation: hold the talk key, talk, let go - typed at the keyboard focus, as you.
+        Host.VoiceTyper? typer = null;
+        ClaudeSkydive.Voice.Dictation? dictation = null;
+        Voice.WindowsTalkKey? talkKey = null;
+        if (args.Contains("--voice"))
+        {
+            try
+            {
+                var vo = ClaudeSkydive.Voice.VoiceOptions.Load();
+                typer = new Host.VoiceTyper(arbiter);
+                dictation = Host.VoiceHost.Create(vo, new Voice.WindowsMicrophone(), new Voice.WindowsCaption(ui), typer.Type, out var why);
+                if (dictation is null) Log.Error($"Voice is off: {why}.");
+                else
+                {
+                    var key = vo.Key ?? Host.VoiceHost.DefaultKey;
+                    talkKey = new Voice.WindowsTalkKey(key, dictation); // on the UI thread: it pumps the hook's messages
+                    Log.Info($"Voice: hold {key} and talk; let go and it is typed where you are. Mode {vo.Mode} (NVIDIA: live nemotron-asr-streaming, fallback parakeet-ctc-1.1b).");
+                }
+            }
+            catch (Exception ex) { Log.Error($"Voice could not start: {ex.Message}"); }
+        }
+
         Application.Run(context);
+        talkKey?.Dispose();
+        dictation?.Dispose();
+        typer?.Dispose();
         gestures?.Dispose();
         pipeline?.Dispose();
         Log.Info("Exiting.");
