@@ -48,6 +48,18 @@ bool ClaudeSkydivePointer::handleStart(IOService * provider)
     return IOBufferMemoryDescriptor::Create(kIOMemoryDirectionInOut, sizeof(skydive_hid_input), 0, &ivars->buffer) == kIOReturnSuccess;
 }
 
+/* DriverKit has no snprintf: prefix + a decimal number. */
+static void Name(char * out, size_t size, const char * prefix, uint32_t n)
+{
+    size_t i = 0;
+    while (*prefix && i + 1 < size) out[i++] = *prefix++;
+    char digits[12];
+    int k = 0;
+    do { digits[k++] = (char)('0' + n % 10); n /= 10; } while (n && k < 11);
+    while (k > 0 && i + 1 < size) out[i++] = digits[--k];
+    out[i] = 0;
+}
+
 static void Put(OSDictionary * d, const char * key, OSObject * value)
 {
     if (value) { d->setObject(key, value); value->release(); }
@@ -58,8 +70,8 @@ OSDictionary * ClaudeSkydivePointer::newDeviceDescription(void)
     OSDictionary * d = OSDictionary::withCapacity(12);
     if (!d) return nullptr;
     char product[48], serial[32];
-    snprintf(product, sizeof product, "Claude Skydive hand %u", ivars->index + 1);
-    snprintf(serial, sizeof serial, "claude-skydive-%u", ivars->index);
+    Name(product, sizeof product, "Claude Skydive hand ", ivars->index + 1);
+    Name(serial, sizeof serial, "claude-skydive-", ivars->index);
     Put(d, kIOHIDVendorIDKey, OSNumber::withNumber((uint32_t)SKYDIVE_HID_VENDOR, 32));
     Put(d, kIOHIDProductIDKey, OSNumber::withNumber((uint32_t)(SKYDIVE_HID_PRODUCT_BASE + ivars->index), 32));
     Put(d, kIOHIDVersionNumberKey, OSNumber::withNumber((uint32_t)SKYDIVE_HID_VERSION, 32));
