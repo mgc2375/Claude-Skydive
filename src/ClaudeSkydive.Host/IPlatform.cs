@@ -23,6 +23,8 @@ public interface IPlatform
     IDisposable? WatchUi(Action<string, UiInfo> sink, out string why);
     /// <summary>How hands reach apps without the shared cursor; null when unavailable. The platform disposes it.</summary>
     IDirectRoute? CreateDirect(out string why);
+    /// <summary>Encode a BGR image (rows top to bottom) as PNG or JPEG, for the NVIDIA layer.</summary>
+    byte[] Encode(byte[] bgr, int width, int height, bool png, int quality);
     /// <summary>One line for the state file: what the accessibility layer is here.</summary>
     string AccessibilityName { get; }
 }

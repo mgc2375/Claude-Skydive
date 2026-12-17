@@ -9,6 +9,7 @@ namespace ClaudeSkydive.Perception;
 [JsonDerivedType(typeof(UiCondition), "ui")]
 [JsonDerivedType(typeof(SeenCondition), "seen")]
 [JsonDerivedType(typeof(ControlCondition), "control")]
+[JsonDerivedType(typeof(LooksCondition), "looks")]
 public abstract class WatchCondition
 {
     [JsonIgnore] public abstract string Describe { get; }
@@ -109,4 +110,15 @@ public sealed class ControlCondition : WatchCondition
         (Toggled is null || e.Toggled == Toggled) &&
         (Selected is null || (e.Selected ?? false) == Selected) &&
         (Expanded is null || e.Expanded == Expanded);
+}
+
+/// <summary>
+/// A statement about the screen is true ("the door now shows FD30S", "the export finished"), judged
+/// by NVIDIA's check model. Asked again only when its area changed, at most every 1.5 s.
+/// </summary>
+public sealed class LooksCondition : WatchCondition
+{
+    public string Statement { get; set; } = "";
+    public int[]? Region { get; set; }
+    public override string Describe => $"looks like: {Statement}";
 }

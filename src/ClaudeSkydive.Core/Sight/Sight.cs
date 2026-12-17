@@ -37,6 +37,8 @@ public sealed class Target
     public string? Image { get; set; }
     /// <summary>A control found through the app's accessibility layer (name, role, automation id): exact bounds, no reading.</summary>
     public Access.UiQuery? Element { get; set; }
+    /// <summary>Something described in words ("the door tag nearest grid C4"), found by NVIDIA's locate model.</summary>
+    public string? Looks { get; set; }
     /// <summary>[x, y, width, height] in screen pixels to look in; omitted = the primary monitor.</summary>
     public int[]? Region { get; set; }
     /// <summary>Which match, 1 = first.</summary>
@@ -47,7 +49,7 @@ public sealed class Target
 
     [JsonIgnore]
     public string Describe =>
-        (Text is not null ? $"text '{Text}'" : Image is not null ? $"image '{Image}'" : Element?.Describe ?? "nothing") + (Occurrence > 1 ? $" #{Occurrence}" : "") +
+        (Text is not null ? $"text '{Text}'" : Image is not null ? $"image '{Image}'" : Looks is not null ? $"'{Looks}'" : Element?.Describe ?? "nothing") + (Occurrence > 1 ? $" #{Occurrence}" : "") +
         (Region is { Length: 4 } r ? $" in [{r[0]}, {r[1]}, {r[2]} x {r[3]}]" : "");
 }
 

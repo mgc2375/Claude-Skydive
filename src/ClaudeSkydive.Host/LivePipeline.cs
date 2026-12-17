@@ -27,6 +27,9 @@ public sealed class LivePipeline : IDisposable
     private readonly int _fps;
     private readonly ClaudeSkydive.Direct.IDirectRoute? _direct;
     private LayaDecider? _laya;
+    private readonly ClaudeSkydive.Remote.NvidiaClient? _nvidia;
+    private readonly ClaudeSkydive.Remote.Digester? _digester;
+    public ClaudeSkydive.Remote.RemoteVision? Remote { get; }
 
     public PerceptionHub Hub { get; } = new(new ChangeTracker(cell: 8));
     public ClaudeSkydive.Sight.Finder Finder { get; }
@@ -67,6 +70,21 @@ public sealed class LivePipeline : IDisposable
         var ocr = platform.CreateTextReader(out var ocrWhy);
         Finder = new ClaudeSkydive.Sight.Finder(platform.Screen, ocr, Hub, () => platform.Monitors().FirstOrDefault());
         Finder.Access = arbiter.Access?.Reader;
+        // NVIDIA's hosted vision: only with a key AND share_screen, and only for what it is good at.
+        try
+        {
+            var nv = ClaudeSkydive.Remote.NvidiaOptions.Load();
+            if (nv.HasKey)
+            {
+                _nvidia = new ClaudeSkydive.Remote.NvidiaClient(nv);
+                Remote = new ClaudeSkydive.Remote.RemoteVision(nv, _nvidia, platform.Encode);
+                Finder.Remote = Remote;
+                if (nv.ShareScreen && nv.Digest)
+                    _digester = new ClaudeSkydive.Remote.Digester(Hub, Remote, platform.Render, platform.Monitors);
+                Log.Info($"NVIDIA layer: {Remote.Status()}{(_digester is null ? "" : "; describing screen changes in words")}.");
+            }
+        }
+        catch (Exception ex) { Log.Error($"NVIDIA layer off: {ex.Message}"); }
         Hub.Access = arbiter.Access?.Reader;
         Hub.Finder = Finder;
         arbiter.Finder = Finder;
@@ -83,7 +101,7 @@ public sealed class LivePipeline : IDisposable
         Services = new LiveServices
         {
             Team = team,
-            Eyes = Hub, Board = Board, Folder = Folder, Render = platform.Render, Finder = Finder, Access = arbiter.Access?.Reader,
+            Eyes = Hub, Board = Board, Folder = Folder, Render = platform.Render, Finder = Finder, Access = arbiter.Access?.Reader, Remote = Remote, Digester = _digester,
             Monitors = platform.Monitors,
         };
         Log.Info($"Live pipeline: {hands.Count} hands, {o.Fps} fps, folder {Folder.Root}.");
@@ -156,6 +174,7 @@ public sealed class LivePipeline : IDisposable
         sb.AppendLine($"- eyes: {_fps} frames/s, last grab took {_eyes.LastGrabMs:0} ms");
         sb.AppendLine($"- routines: {string.Join(", ", Board.Routines!.List().Select(r => $"{r.Name} ({r.Successes}/{r.Uses})"))}");
         sb.AppendLine($"- local sight: {_sight}; remembered images: {string.Join(", ", Finder.Templates())}");
+        sb.AppendLine($"- NVIDIA layer: {Remote?.Status() ?? "off (no key)"}");
         sb.AppendLine($"- accessibility layer: {(_arbiter.Access is null ? "off" : $"{_platform.AccessibilityName} (ui actions, element targets, fallback for windows that refuse direct input)")}");
         sb.AppendLine($"- hands' input: {(_direct is null ? "shared cursor only" : string.Join(", ", Board.Hands.Select(h => $"{h}={_arbiter.RouteOf(h).ToString().ToLowerInvariant()}")))}");
         sb.AppendLine();
@@ -180,7 +199,9 @@ public sealed class LivePipeline : IDisposable
 
     public void Dispose()
     {
+        _digester?.Dispose();
         _eyes.Dispose();
+        _nvidia?.Dispose();
         _ui?.Dispose();
         Folder.Dispose();
         Board.Dispose();

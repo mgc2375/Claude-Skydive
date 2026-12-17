@@ -27,7 +27,8 @@ public static class BrainTools
         [Description("Image budget in tokens (default 3000; more = sharper close-ups).")] int budget_tokens = 3000,
         [Description("0 = primary monitor (default).")] int? monitor = null,
         [Description("png for lossless (small text), jpeg default.")] string? format = null,
-        [Description("auto (default): an image only when something changed since your last look; always; never.")] string? image = null,
+        [Description("auto (default): an image only when something changed since your last look - and with the NVIDIA layer on, " +
+                     "not even then if the change is already described in words (digest events); always; never.")] string? image = null,
         [Description("Look at your team area only (its id): its part of the screen and its events. Your coordinates are then in that picture.")] string? area = null,
         [Description("Your name on the team, if you are a helper agent sharing this connection (the lead gives it to you). Omit otherwise.")] string? brain = null,
         CancellationToken ct = default) =>
@@ -239,13 +240,16 @@ public static class BrainTools
     public sealed class ConditionInput
     {
         [Description("changed (an area changes), stable (an area stays still for ms), ui (a window/menu/focus/value event), " +
-                     "seen (text, a remembered image or a control is on screen), gone (it is not), " +
+                     "seen (text, a remembered image, a control, or something described in words is on screen), gone (it is not), " +
+                     "looks (a statement about the screen is true, judged by NVIDIA's vision: looks = the statement), " +
                      "control (a control, asked of the app, is in a state: enabled, value_equals / value_contains, toggled, selected, expanded; present: false = gone).")]
         public string Type { get; set; } = "";
         [Description("seen/gone: the text to look for (read on the PC, no image needed).")]
         public string? Text { get; set; }
         [Description("seen/gone: a remembered image's name.")]
         public string? Image { get; set; }
+        [Description("seen/gone: something described in words, found by NVIDIA's vision. looks: the statement to check (\"the door now shows FD30S\").")]
+        public string? Looks { get; set; }
         [Description("seen/gone: a control, as the app describes it ({name, role, automation_id, window} or {id}).")]
         public Access.UiQuery? Element { get; set; }
         [Description("Area in look-image pixels; omit for the whole screen.")]
@@ -364,9 +368,14 @@ public static class BrainTools
             "seen" or "gone" => new SeenCondition
             {
                 Present = c.Type.Trim().Equals("seen", StringComparison.OrdinalIgnoreCase),
-                Target = (c.Text is null ? 0 : 1) + (c.Image is null ? 0 : 1) + (c.Element is null ? 0 : 1) != 1
-                    ? throw new DaemonException(ErrorCodes.BadRequest, $"condition {index + 1}: seen/gone needs text, image or element (one of them).")
-                    : new Sight.Target { Text = c.Text, Image = c.Image, Element = c.Element, Region = Region() },
+                Target = (c.Text is null ? 0 : 1) + (c.Image is null ? 0 : 1) + (c.Element is null ? 0 : 1) + (c.Looks is null ? 0 : 1) != 1
+                    ? throw new DaemonException(ErrorCodes.BadRequest, $"condition {index + 1}: seen/gone needs text, image, element or looks (one of them).")
+                    : new Sight.Target { Text = c.Text, Image = c.Image, Element = c.Element, Looks = c.Looks, Region = Region() },
+            },
+            "looks" => new LooksCondition
+            {
+                Statement = c.Looks ?? throw new DaemonException(ErrorCodes.BadRequest, $"condition {index + 1}: looks needs the statement (looks)."),
+                Region = Region(),
             },
             "control" => new ControlCondition
             {
@@ -374,7 +383,7 @@ public static class BrainTools
                 Region = Region(), Present = c.Present ?? true, Enabled = c.Enabled, ValueContains = c.ValueContains, ValueEquals = c.ValueEquals,
                 Toggled = c.Toggled, Selected = c.Selected, Expanded = c.Expanded,
             },
-            _ => throw new DaemonException(ErrorCodes.BadRequest, $"condition {index + 1}: type is changed, stable, ui, seen, gone or control."),
+            _ => throw new DaemonException(ErrorCodes.BadRequest, $"condition {index + 1}: type is changed, stable, ui, seen, gone, control or looks."),
         };
     }
 
@@ -390,6 +399,7 @@ public static class BrainTools
         foreach (var c in r.Crops) sb.AppendLine($"Close-up {c.Label}");
         if (r.Paused is not null) sb.AppendLine($"PAUSED: {r.Paused}");
         if (r.Area is not null) sb.AppendLine($"This look is of your area {r.Area.Name} only.");
+        if (r.Remote is not null) sb.AppendLine($"NVIDIA vision: {r.Remote}");
         if (r.Team is not null) sb.AppendLine(r.Team.Replace("team:", "Team:"));
         if (r.Notes.Count > 0)
         {

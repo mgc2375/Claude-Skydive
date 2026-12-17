@@ -208,6 +208,9 @@ public static class CursorTools
         [Description("For type/keys: click this text (or image) first, instead of focus_x/focus_y.")]
         public string? FocusText { get; set; }
         public string? FocusImage { get; set; }
+        [Description("Instead of x/y: something described in words (\"the door tag nearest grid C4\", \"the red warning icon\"), " +
+                     "found when the step runs by NVIDIA's vision (needs the NVIDIA layer). For type/keys: click it first.")]
+        public string? TargetLooks { get; set; }
         [Description("A control, as the app describes it (see ui_tree / ui_find): {id} from a tree, or {name, role, automation_id, window, exact}. " +
                      "For action ui: the control to act on. For click/hover/scroll: aim at it (exact bounds, no reading). For type/keys: click it first.")]
         public Access.UiQuery? Element { get; set; }
@@ -241,10 +244,13 @@ public static class CursorTools
             var isUi = st.Action.Trim().Equals("ui", StringComparison.OrdinalIgnoreCase);
             var aimsByElement = !isUi && st.Element is not null && st.Action.Trim().ToLowerInvariant() is not ("type" or "keys");
             var focusByElement = st.Element is not null && st.Action.Trim().ToLowerInvariant() is "type" or "keys";
-            var target = st.TargetText is not null || st.TargetImage is not null || aimsByElement
-                ? new Sight.Target { Text = st.TargetText, Image = st.TargetImage, Element = aimsByElement ? st.Element : null, Occurrence = st.TargetIndex ?? 1 } : null;
-            var focusTarget = st.FocusText is not null || st.FocusImage is not null || focusByElement
-                ? new Sight.Target { Text = st.FocusText, Image = st.FocusImage, Element = focusByElement ? st.Element : null, Occurrence = st.TargetIndex ?? 1 } : null;
+            var typing = st.Action.Trim().ToLowerInvariant() is "type" or "keys";
+            var looksAim = !typing ? st.TargetLooks : null;
+            var looksFocus = typing ? st.TargetLooks : null;
+            var target = st.TargetText is not null || st.TargetImage is not null || aimsByElement || looksAim is not null
+                ? new Sight.Target { Text = st.TargetText, Image = st.TargetImage, Element = aimsByElement ? st.Element : null, Looks = looksAim, Occurrence = st.TargetIndex ?? 1 } : null;
+            var focusTarget = st.FocusText is not null || st.FocusImage is not null || focusByElement || looksFocus is not null
+                ? new Sight.Target { Text = st.FocusText, Image = st.FocusImage, Element = focusByElement ? st.Element : null, Looks = looksFocus, Occurrence = st.TargetIndex ?? 1 } : null;
             PointPx At()
             {
                 if (target is not null) return default;

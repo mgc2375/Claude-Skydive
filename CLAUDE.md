@@ -48,3 +48,6 @@ Rules for working in this repo.
   Every event the Mac daemon posts carries `Sd.Marker`, so the event tap can tell agents from people: keep it that way.
 * Direct routes (`IDirectRoute`): `DirectInput` (Windows, mchook) and `PidInput` (macOS, per-app events, one hand per app at
   a time, a held button keeps the app's turn). A route that cannot reach a target throws `NotDirectException`.
+* NVIDIA layer (`src/ClaudeSkydive.Core/Remote`): nothing is sent unless there is a key AND `share_screen` is true. Keep it
+  that way. A failed remote answer is "not found" or "not yet", never a guess. Model defaults come from measurements
+  (`docs/nvidia-models.md`, `tools/nvidia-probe`): change them only with a new measurement.

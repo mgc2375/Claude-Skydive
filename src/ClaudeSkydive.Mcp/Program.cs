@@ -67,6 +67,11 @@ internal static class ServerText
         - When a playbook works and you will need it again, give the option save_as (with {{placeholders}} for
           values that change); next time use routine + args. Check routines before writing a new playbook.
 
+        With the NVIDIA layer on (nvidia.json: a key and share_screen), screen changes arrive as digest events in
+        words, and a look skips the image when they already say what changed: read them first and ask for the image
+        (image: always) only when you need to see it. Steps can aim at something described in words (target_looks:
+        "the door tag nearest grid C4"), and a looks condition waits for a statement to be true ("the door shows FD30S").
+
         Big work, several brains: as the lead, team_plan splits it into areas (levels, disciplines, windows, lists,
         parts of the screen) and writes a brief per helper; start one helper agent per brief, in parallel. Helpers
         pass their brain name on every call, team_claim an area, look with area (only their part), post jobs,

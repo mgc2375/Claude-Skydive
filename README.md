@@ -353,3 +353,29 @@ start `skydived` and give it Accessibility, Screen Recording and Input Monitorin
 `skydived --selftest` checks it all and says plainly what passed. The custom mouse driver is
 Windows only. On a Mac, hands are synthetic events, and DriverKit would need an Apple entitlement.
 See `docs/mac-parallel.md` for how far same-window parallel clicks can go on a Mac, and why.
+
+## The NVIDIA layer (optional, off by default)
+
+NVIDIA's hosted vision models do the jobs that the PC's own sight does badly. Nothing is sent unless
+there is a key AND screen sharing is on, because screens may show client work.
+
+Put `nvidia.json` next to `daemon.json` (Windows: `%LOCALAPPDATA%\ClaudeSkydive`, macOS:
+`~/.local/share/ClaudeSkydive`), or set `NVIDIA_API_KEY`:
+
+```json
+{ "api_key": "nvapi-...", "share_screen": true }
+```
+
+With it on:
+
+- **Screen changes in words:** settled changes are described as `digest` events while the brain
+  thinks. A look skips the image when a digest already covers what changed (`image: always` still
+  gets the picture). This saves image tokens and the brain's reading time.
+- **Finding by description:** steps can aim at `target_looks: "the door tag nearest grid C4"`, and
+  `seen` / `gone` conditions take `looks` too.
+- **Checks in words:** a `looks` condition (`"the door now shows FD30S"`) for `expect`, `when` and waits.
+- **Hard reading:** when the PC's own OCR cannot find the words asked for, NVIDIA's OCR reads the area.
+
+Requests stay under the free tier's limit of about 40 a minute. Which model does which job was
+measured, not guessed: see `docs/nvidia-models.md`. Re-measure on your own key with
+`tools/nvidia-probe`.
