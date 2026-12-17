@@ -29,6 +29,8 @@ public sealed class NvidiaClient : IDisposable
     private int _calls, _failures, _throttled;
     private double _totalMs;
     private string? _lastError;
+    /// <summary>Models that refused the "thinking off" switch: asked without it from then on.</summary>
+    private readonly HashSet<string> _noThinkingSwitch = new(StringComparer.OrdinalIgnoreCase);
 
     public NvidiaClient(NvidiaOptions o, HttpMessageHandler? handler = null)
     {
@@ -64,11 +66,23 @@ public sealed class NvidiaClient : IDisposable
             ["model"] = model,
             ["messages"] = new JsonArray { new JsonObject { ["role"] = "user", ["content"] = content } },
             ["max_tokens"] = maxTokens,
-            ["temperature"] = 0.1,
-            ["top_p"] = 0.9,
+            ["temperature"] = 0.1, // no top_p: some models fix it and refuse any value (kimi-k3.1-pro)
             ["stream"] = false,
         };
-        var json = await SendAsync(HttpMethod.Post, $"{_o.BaseUrl}/chat/completions", body, ct).ConfigureAwait(false);
+        // Reasoning models otherwise spend the whole answer budget thinking (measured: 314 of 345 tokens
+        // on a yes/no question) and return nothing. Off where the model supports the switch.
+        bool switched;
+        lock (_noThinkingSwitch) switched = !_noThinkingSwitch.Contains(model);
+        if (switched) body["chat_template_kwargs"] = new JsonObject { ["enable_thinking"] = false };
+        JsonNode json;
+        try { json = await SendAsync(HttpMethod.Post, $"{_o.BaseUrl}/chat/completions", body, ct).ConfigureAwait(false); }
+        catch (RemoteException ex) when (switched && (ex.Message.Contains(" 400 ") || ex.Message.Contains(" 422 ")))
+        {
+            lock (_noThinkingSwitch) _noThinkingSwitch.Add(model);
+            body.Remove("chat_template_kwargs");
+            body["max_tokens"] = Math.Max(maxTokens, 1024); // room to think and still answer
+            json = await SendAsync(HttpMethod.Post, $"{_o.BaseUrl}/chat/completions", body, ct).ConfigureAwait(false);
+        }
         var message = json["choices"]?[0]?["message"];
         var text = message?["content"] switch
         {
@@ -105,7 +119,8 @@ public sealed class NvidiaClient : IDisposable
                 using var res = await _http.SendAsync(req, ct).ConfigureAwait(false);
                 var text = await res.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
                 lock (_sent) _totalMs += sw.Elapsed.TotalMilliseconds;
-                if (res.StatusCode == HttpStatusCode.TooManyRequests && attempt == 0)
+                // Rate-limited, or the model's queue is full (503): wait once, then give the caller the error.
+                if ((res.StatusCode == HttpStatusCode.TooManyRequests || res.StatusCode == HttpStatusCode.ServiceUnavailable) && attempt == 0)
                 {
                     Interlocked.Increment(ref _throttled);
                     var wait = res.Headers.RetryAfter?.Delta ?? TimeSpan.FromSeconds(2);

@@ -20,26 +20,32 @@ public sealed class RemoteVision
 {
     public const string Describe = "describe", Locate = "locate", Check = "check", Read = "read";
 
-    /// <summary>Preferences per role, best first; the first one this key can use wins. Overridden by nvidia.json "models".</summary>
+    /// <summary>
+    /// Preferences per role, best first; the first one this key can use wins. Overridden by nvidia.json "models".
+    /// Measured 2026-12-17 on test screens (docs/nvidia-models.md): super-vl described exactly and found 5/5
+    /// targets at about 1.4 s; bolt-e4b answered 4/4 checks at about 1.1 s but describes too tersely; qwen4
+    /// matched super-vl but locates at 4.7 s. Older names stay as fallbacks for keys with other catalogs.
+    /// </summary>
     public static readonly IReadOnlyDictionary<string, string[]> Preferred = new Dictionary<string, string[]>
     {
         [Describe] = new[]
         {
-            "nvidia/nemotron-nano-12b-v2-vl", "nvidia/llama-3.1-nemotron-nano-vl-8b-v1", "meta/llama-4-maverick-17b-128e-instruct",
-            "meta/llama-3.2-90b-vision-instruct", "meta/llama-3.2-11b-vision-instruct", "microsoft/phi-4-multimodal-instruct",
+            "nvidia/nemotron-3.5-super-vl-120b-a12b", "qwen/qwen4-35b-a3b", "thinkingmachines/inkling-2-mini",
+            "nvidia/nemotron-nano-12b-v2-vl", "nvidia/llama-3.1-nemotron-nano-vl-8b-v1", "meta/llama-3.2-11b-vision-instruct",
         },
         [Locate] = new[]
         {
-            "qwen/qwen3-vl-235b-a22b-instruct", "qwen/qwen2.5-vl-72b-instruct", "qwen/qwen2.5-vl-7b-instruct",
-            "nvidia/nemotron-nano-12b-v2-vl", "meta/llama-4-maverick-17b-128e-instruct", "meta/llama-3.2-90b-vision-instruct",
+            "nvidia/nemotron-3.5-super-vl-120b-a12b", "qwen/qwen4-35b-a3b", "qwen/qwen2.5-vl-72b-instruct",
+            "nvidia/nemotron-nano-12b-v2-vl", "meta/llama-3.2-90b-vision-instruct",
         },
         [Check] = new[]
         {
-            "nvidia/nemotron-nano-12b-v2-vl", "nvidia/llama-3.1-nemotron-nano-vl-8b-v1", "meta/llama-4-maverick-17b-128e-instruct",
-            "meta/llama-3.2-11b-vision-instruct",
+            "nvidia/nemotron-3.5-bolt-e4b", "nvidia/nemotron-3.5-super-vl-120b-a12b", "qwen/qwen4-35b-a3b",
+            "nvidia/nemotron-nano-12b-v2-vl", "meta/llama-3.2-11b-vision-instruct",
         },
-        // A vision service, not a chat model: it is not in the chat catalog, so it is used as named.
-        [Read] = new[] { "nvidia/nemoretriever-ocr-v1" },
+        // Vision services, not chat models (not in the chat catalog): tried in order. Measured: paddleocr read every
+        // line right, rotated text included; nemotron-ocr-v1 misread several words; nemoretriever-ocr-v1 is retired (410).
+        [Read] = new[] { "baidu/paddleocr", "nvidia/nemotron-ocr-v1" },
     };
 
     private readonly NvidiaOptions _o;
@@ -49,6 +55,7 @@ public sealed class RemoteVision
     private IReadOnlyList<string>? _catalog;
     private readonly Dictionary<string, string> _chosen = new();
     private bool _ocrServiceMissing;
+    private int _ocrNext;
 
     public RemoteVision(NvidiaOptions options, NvidiaClient client, ImageEncoder encode)
     {
@@ -66,7 +73,7 @@ public sealed class RemoteVision
         lock (_chosen) if (_chosen.TryGetValue(role, out var m)) return m;
         if (_o.Models is not null && _o.Models.TryGetValue(role, out var configured) && !string.IsNullOrWhiteSpace(configured))
             return Remember(role, configured.Trim());
-        if (role == Read) return Remember(role, Preferred[Read][0]);
+        if (role == Read) return Preferred[Read][Math.Min(_ocrNext, Preferred[Read].Length - 1)];
         await _catalogGate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
@@ -79,7 +86,8 @@ public sealed class RemoteVision
         finally { _catalogGate.Release(); }
         var have = new HashSet<string>(_catalog, StringComparer.OrdinalIgnoreCase);
         var pick = Preferred[role].FirstOrDefault(have.Contains)
-                   ?? _catalog.FirstOrDefault(id => id.Contains("-vl", StringComparison.OrdinalIgnoreCase) || id.Contains("vision", StringComparison.OrdinalIgnoreCase))
+                   ?? _catalog.FirstOrDefault(id => (id.Contains("-vl", StringComparison.OrdinalIgnoreCase) || id.Contains("vision", StringComparison.OrdinalIgnoreCase))
+                                                    && !id.Contains("embed", StringComparison.OrdinalIgnoreCase))
                    ?? Preferred[role][0];
         return Remember(role, pick);
     }
@@ -205,19 +213,22 @@ public sealed class RemoteVision
     {
         Ensure();
         var (png, w, h) = Prepare(image, 2048, png: true);
-        if (!_ocrServiceMissing)
+        var configuredRead = _o.Models is not null && _o.Models.TryGetValue(Read, out var cr) && !string.IsNullOrWhiteSpace(cr) ? cr.Trim() : null;
+        while (!_ocrServiceMissing)
         {
+            var model = configuredRead ?? await ModelForAsync(Read, ct).ConfigureAwait(false);
             try
             {
-                var model = await ModelForAsync(Read, ct).ConfigureAwait(false);
                 var lines = await _client.OcrAsync(model, png, w, h, ct).ConfigureAwait(false);
+                Remember(Read, model);
                 double sx = (double)image.Width / w, sy = (double)image.Height / h;
                 return lines.Select(l => new TextHit(l.Text, new RectPx(image.Region.X + (int)(l.Box.X * sx), image.Region.Y + (int)(l.Box.Y * sy),
                     Math.Max(1, (int)(l.Box.Width * sx)), Math.Max(1, (int)(l.Box.Height * sy))))).ToList();
             }
-            catch (RemoteException ex) when (ex.Message.Contains(" 404 ") || ex.Message.Contains(" 403 "))
+            catch (RemoteException ex) when (ex.Message.Contains(" 404 ") || ex.Message.Contains(" 403 ") || ex.Message.Contains(" 410 "))
             {
-                _ocrServiceMissing = true; // not on this key: transcribe with a chat model from now on
+                // Not on this key, or retired (nemoretriever-ocr-v1 ended 2026-05-18): the next service, then a chat model.
+                if (configuredRead is not null || ++_ocrNext >= Preferred[Read].Length) _ocrServiceMissing = true;
             }
         }
         var prompt =

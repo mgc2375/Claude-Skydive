@@ -1,0 +1,35 @@
+<!doctype html><html><head><style>
+body{margin:0;font:13px Segoe UI,Arial,sans-serif;background:#2b2b2b;color:#ddd;width:1920px;height:1080px;overflow:hidden}
+.ribbon{height:90px;background:#3c3f41;display:flex;gap:6px;padding:8px;box-sizing:border-box}
+.tool{width:64px;height:70px;background:#4a4d50;border-radius:4px;display:flex;align-items:flex-end;justify-content:center;font-size:11px;padding-bottom:4px;box-sizing:border-box}
+.props{position:absolute;left:0;top:90px;width:300px;bottom:0;background:#333;border-right:1px solid #555;padding:8px;box-sizing:border-box}
+.props table{width:100%;border-collapse:collapse}.props td{border-bottom:1px solid #444;padding:4px}
+canvas,svg{position:absolute;left:300px;top:90px}
+.dialog{position:absolute;left:760px;top:420px;width:420px;height:170px;background:#f0f0f0;color:#111;border:1px solid #888;box-shadow:0 8px 30px #000}
+.dialog .t{background:#0a64ad;color:#fff;padding:6px 10px;font-weight:600}.dialog .m{padding:16px 12px}
+.btns{position:absolute;right:10px;bottom:10px;display:flex;gap:8px}.btns button{width:84px;height:28px}
+.status{position:absolute;bottom:0;left:300px;right:0;height:24px;background:#007acc;color:#fff;padding:3px 8px;box-sizing:border-box}
+</style></head><body>
+<div class="ribbon"><div class="tool" id="wall">Wall</div><div class="tool" id="door">Door</div><div class="tool" id="window">Window</div><div class="tool" id="tag">Tag</div><div class="tool" id="dim">Aligned</div><div class="tool" id="sched">Schedule</div></div>
+<div class="props"><b>Properties - Door D-14</b><table>
+<tr><td>Family</td><td>Single-Flush</td></tr><tr><td>Type</td><td>915 x 2134mm</td></tr>
+<tr><td>Fire Rating</td><td id="fire">FD30S</td></tr><tr><td>Level</td><td>Level 2</td></tr>
+<tr><td>Mark</td><td>D-14</td></tr><tr><td>Head Height</td><td>2134.0</td></tr></table></div>
+<svg width="1620" height="966" viewBox="0 0 1620 966">
+ <rect width="1620" height="966" fill="#fff"/>
+ <g stroke="#bbb" stroke-dasharray="6 6"><line x1="200" y1="0" x2="200" y2="966"/><line x1="700" y1="0" x2="700" y2="966"/><line x1="1200" y1="0" x2="1200" y2="966"/>
+ <line x1="0" y1="250" x2="1620" y2="250"/><line x1="0" y1="650" x2="1620" y2="650"/></g>
+ <g font-size="18" fill="#333"><circle cx="200" cy="30" r="16" fill="none" stroke="#333"/><text x="194" y="36">A</text>
+ <circle cx="700" cy="30" r="16" fill="none" stroke="#333"/><text x="694" y="36">B</text><circle cx="1200" cy="30" r="16" fill="none" stroke="#333"/><text x="1193" y="36">C</text>
+ <circle cx="30" cy="250" r="16" fill="none" stroke="#333"/><text x="24" y="256">4</text><circle cx="30" cy="650" r="16" fill="none" stroke="#333"/><text x="24" y="656">5</text></g>
+ <g stroke="#000" stroke-width="10"><line x1="150" y1="250" x2="1300" y2="250"/><line x1="150" y1="650" x2="1300" y2="650"/><line x1="150" y1="250" x2="150" y2="650"/><line x1="1300" y1="250" x2="1300" y2="650"/></g>
+ <g id="tagD12"><rect x="430" y="200" width="56" height="26" fill="#fff" stroke="#c00" stroke-width="2"/><text x="438" y="219" font-size="15" fill="#c00">D-12</text></g>
+ <g id="tagD14"><rect x="1160" y="268" width="56" height="26" fill="#fff" stroke="#c00" stroke-width="2"/><text x="1168" y="287" font-size="15" fill="#c00">D-14</text></g>
+ <g id="tagD15"><rect x="960" y="604" width="56" height="26" fill="#fff" stroke="#c00" stroke-width="2"/><text x="968" y="623" font-size="15" fill="#c00">D-15</text></g>
+ <g id="warn"><polygon points="1450,800 1480,850 1420,850" fill="#f5c400" stroke="#000"/><text x="1445" y="842" font-size="24">!</text></g>
+ <text x="1360" y="930" font-size="11" fill="#555" transform="rotate(-90 1360 930)">REV C - 2026-12-17</text>
+</svg>
+<div class="status">Ready - 3 doors selected</div>
+<div class="dialog" id="dialog"><div class="t">Revit</div><div class="m">Save changes to Project1.rvt before closing?</div>
+<div class="btns"><button id="yes">Yes</button><button id="no">No</button><button id="cancel">Cancel</button></div></div>
+</body></html>

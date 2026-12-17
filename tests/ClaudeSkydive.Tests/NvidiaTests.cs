@@ -61,7 +61,7 @@ public class NvidiaTests
     public async Task Each_role_gets_the_best_preferred_model_this_key_can_use_and_settings_override_it()
     {
         var (v, _) = Make();
-        Assert.Equal("meta/llama-3.2-11b-vision-instruct", await v.ModelForAsync(RemoteVision.Describe, default));
+        Assert.Equal("meta/llama-3.2-11b-vision-instruct", await v.ModelForAsync(RemoteVision.Describe, default)); // the best of this catalog
         Assert.Equal("qwen/qwen2.5-vl-72b-instruct", await v.ModelForAsync(RemoteVision.Locate, default));
         var (v2, _) = Make(tweak: o => o.Models = new() { [RemoteVision.Describe] = "nvidia/some-new-vl" });
         Assert.Equal("nvidia/some-new-vl", await v2.ModelForAsync(RemoteVision.Describe, default));
@@ -120,7 +120,7 @@ public class NvidiaTests
         var hit = await finder.FindAsync(new Target { Text = "FD30S" }, default);
         Assert.InRange(hit.Center.X, 800, 960);
         Assert.InRange(hit.Center.Y, 450, 495);
-        Assert.Contains(fake.Requests, r => r.Url.Contains("/cv/nvidia/nemoretriever-ocr-v1"));
+        Assert.Contains(fake.Requests, r => r.Url.Contains("/cv/baidu/paddleocr"));
     }
 
     [Fact]

@@ -17,19 +17,35 @@ var o = NvidiaOptions.Load();
 o.ShareScreen = true;
 o.ApiKey ??= "proxy-supplied";
 o.RequestsPerMinute = 35;
-o.TimeoutMs = 60_000;
+o.TimeoutMs = 30_000;
 using var client = new NvidiaClient(o);
 var vision = new RemoteVision(o, client, (_, _, _, _, _) => throw new NotSupportedException());
 var report = new StringBuilder();
-void Say(string s) { Console.WriteLine(s); report.AppendLine(s); }
+var reportPath = Path.Combine(dir, "report.md");
+void Say(string s) { Console.WriteLine(s); report.AppendLine(s); File.WriteAllText(reportPath, report.ToString()); }
 
 var catalog = await client.ModelsAsync(default);
 Say($"# NVIDIA probe {DateTime.UtcNow:yyyy-MM-dd HH:mm} UTC\n\n{catalog.Count} models on this key.\n");
-var visionish = catalog.Where(id => RemoteVision.Preferred.Values.SelectMany(x => x).Contains(id) ||
-    id.Contains("-vl", StringComparison.OrdinalIgnoreCase) || id.Contains("vision", StringComparison.OrdinalIgnoreCase) ||
-    id.Contains("multimodal", StringComparison.OrdinalIgnoreCase) || id.Contains("omni", StringComparison.OrdinalIgnoreCase)).Distinct().ToList();
+// Every chat model that might take images; the ones that cannot simply fail their rows.
+var notVision = new[] { "embed", "guard", "safety", "translate", "starcoder", "pii", "detector", "nvclip", "ising", "decision", "calibration", "riva", "decider" };
+var visionish = catalog.Where(id => !notVision.Any(n => id.Contains(n, StringComparison.OrdinalIgnoreCase))).Distinct().ToList();
 Say("Vision-capable candidates: " + string.Join(", ", visionish) + "\n");
 if (only is not null) visionish = visionish.Where(m => only.Any(x => m.Contains(x, StringComparison.OrdinalIgnoreCase))).ToList();
+// One cheap question each first: models that cannot see images are dropped after a single call.
+var seeing = new List<string>();
+foreach (var model in visionish)
+{
+    var sw0 = Stopwatch.StartNew();
+    try
+    {
+        var (holds, why) = await vision.CheckAsync("a dialog is open", a, "image/png", default, model);
+        Say($"- screen {model}: {(holds is null ? "unsure" : holds.Value ? "yes" : "no")} in {sw0.ElapsedMilliseconds} ms - {why}");
+        if (holds is not null) seeing.Add(model);
+    }
+    catch (Exception ex) { Say($"- screen {model}: cannot ({ex.Message[..Math.Min(ex.Message.Length, 120)]})"); }
+}
+visionish = seeing;
+Say("\nTaking images: " + string.Join(", ", seeing) + "\n");
 
 var plan = new ClipPlan(screen, ScreenMapping.Fit(screen, 1920, 1080), 1920, 1080, Array.Empty<ClipCrop>());
 var finds = new (string What, string Key)[]
@@ -48,7 +64,7 @@ var checks = new (string Statement, byte[] Image, bool Expect)[]
     ("a dialog is open", b, false),
 };
 
-Say("| model | describe ms | locate hits (of 5) | locate ms | checks right (of 4) | check ms |");
+Say("\n| model | describe ms | locate hits (of 5) | locate ms | checks right (of 4) | check ms |");
 Say("|---|---|---|---|---|---|");
 var details = new StringBuilder();
 foreach (var model in visionish)
@@ -94,11 +110,12 @@ foreach (var model in visionish)
         details.AppendLine($"- {statement} ({(image == a ? "a" : "b")}): {result} ({sw.ElapsedMilliseconds} ms)");
     }
     Say($"| {model} | {dMs} | {hits} | {lMs / finds.Length} | {right} | {cMs / checks.Length} |");
+    File.WriteAllText(Path.Combine(dir, "details.md"), details.ToString());
 }
 
 // The OCR service (a separate host).
 details.AppendLine("\n## OCR service");
-foreach (var ocrModel in new[] { "nvidia/nemoretriever-ocr-v1", "nvidia/nemotron-ocr-v1", "baidu/paddleocr" })
+foreach (var ocrModel in new[] { "baidu/paddleocr", "nvidia/nemotron-ocr-v1" })
 {
     var sw = Stopwatch.StartNew();
     try
@@ -112,4 +129,4 @@ foreach (var ocrModel in new[] { "nvidia/nemoretriever-ocr-v1", "nvidia/nemotron
 }
 Say(details.ToString());
 Say($"\nClient: {client.Stats}");
-File.WriteAllText(Path.Combine(dir, "report.md"), report.ToString());
+File.WriteAllText(reportPath, report.ToString());
