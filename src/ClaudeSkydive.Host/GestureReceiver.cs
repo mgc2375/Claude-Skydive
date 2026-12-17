@@ -62,11 +62,31 @@ public sealed class GestureSink : IDisposable
     private PointPx? _pendingMove;
     private bool _moving;
     private readonly SemaphoreSlim _order = new(1, 1);
+    private readonly ILaserOverlay? _overlay;
+    private System.Threading.Timer? _laserTick;
+    public LaserModel Laser { get; } = new();
     public event Action<string>? Said;
 
-    public GestureSink(Arbiter arbiter, PerceptionHub? eyes, Func<RectPx> screen, bool person)
+    public GestureSink(Arbiter arbiter, PerceptionHub? eyes, Func<RectPx> screen, bool person, ILaserOverlay? laser = null)
     {
-        _arbiter = arbiter; _eyes = eyes; _screen = screen; _person = person;
+        _arbiter = arbiter; _eyes = eyes; _screen = screen; _person = person; _overlay = laser;
+    }
+
+    /// <summary>Redraw the laser about 60 times a second while anything of it is still visible; one empty frame at the end.</summary>
+    private void LaserTick()
+    {
+        if (_overlay is null) return;
+        lock (_gate)
+        {
+            if (_laserTick is not null) return;
+            _laserTick = new System.Threading.Timer(_ =>
+            {
+                var frame = Laser.Snapshot();
+                try { _overlay.Show(frame); } catch { }
+                if (frame.IsEmpty)
+                    lock (_gate) { _laserTick?.Dispose(); _laserTick = null; }
+            }, null, 0, 16);
+        }
     }
 
     private int CursorFor(string device)
@@ -89,9 +109,17 @@ public sealed class GestureSink : IDisposable
 
     public async Task OnEvent(string device, GestureEvent e)
     {
-        var cursor = CursorFor(device);
         var at = ToScreen(e);
-        if (_person) _arbiter.NotifyHumanInput(); // a person is at work: agents wait, as for the real mouse
+        // The laser never touches the mouse: agents keep working while you point.
+        switch (e.Kind)
+        {
+            case GestureKind.Laser: Laser.Move(at); LaserTick(); return;
+            case GestureKind.InkDown: Laser.InkDown(at); LaserTick(); return;
+            case GestureKind.InkUp: Laser.InkUp(); LaserTick(); return;
+            case GestureKind.LaserOff: Laser.Off(); LaserTick(); return;
+        }
+        var cursor = CursorFor(device);
+        if (_person && e.Kind != GestureKind.Lost) _arbiter.NotifyHumanInput(); // a person is at work: agents wait, as for the real mouse
         try
         {
             switch (e.Kind)
@@ -136,6 +164,8 @@ public sealed class GestureSink : IDisposable
                     return;
                 }
                 case GestureKind.Lost:
+                    Laser.InkUp();
+                    LaserTick();
                     // Never leave a button held when the hand leaves the camera.
                     foreach (var b in new[] { MouseButton.Left, MouseButton.Right, MouseButton.Middle })
                         try { await Run(cursor, new ReleaseGesture { Button = b }).ConfigureAwait(false); } catch (GestureException) { }
@@ -172,7 +202,12 @@ public sealed class GestureSink : IDisposable
     public void Dispose()
     {
         lock (_gate)
+        {
+            _laserTick?.Dispose();
+            _laserTick = null;
             foreach (var id in _cursors.Values) { try { _arbiter.Release(id); } catch { } }
+        }
+        try { _overlay?.Show(LaserFrame.Empty); } catch { }
     }
 }
 
@@ -184,7 +219,7 @@ public sealed class GestureReceiver : IDisposable
     private readonly GestureSink _sink;
     public GestureSettings Settings { get; }
 
-    public GestureReceiver(Arbiter arbiter, PerceptionHub? eyes, Func<List<RectPx>> monitors, GestureSettings settings)
+    public GestureReceiver(Arbiter arbiter, PerceptionHub? eyes, Func<List<RectPx>> monitors, GestureSettings settings, ILaserOverlay? laser = null)
     {
         Settings = settings;
         RectPx Screen()
@@ -194,7 +229,7 @@ public sealed class GestureReceiver : IDisposable
             int x0 = all.Min(r => r.X), y0 = all.Min(r => r.Y), x1 = all.Max(r => r.Right), y1 = all.Max(r => r.Bottom);
             return new RectPx(x0, y0, x1 - x0, y1 - y0);
         }
-        _sink = new GestureSink(arbiter, eyes, Screen, settings.Mode != "hand");
+        _sink = new GestureSink(arbiter, eyes, Screen, settings.Mode != "hand", laser);
         _sink.Said += m => { Log.Info($"Gestures: {m}"); eyes?.Add(PerceptionEvent.Note, $"gestures: {m}"); };
         void Say(string m) { Log.Info($"Gestures: {m}"); eyes?.Add(PerceptionEvent.Note, $"gestures: {m}"); }
         // Direct (LAN, VPN, Tailscale) unless "listen" is "off"; and through the relay when one is set.

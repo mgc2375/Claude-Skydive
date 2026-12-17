@@ -59,6 +59,7 @@ internal static unsafe class Sd
     [DllImport(Lib)] public static extern void sd_run();
     [DllImport(Lib)] public static extern void sd_stop();
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] public delegate void FrameCallback(IntPtr bgra, int width, int height, int stride);
+    [DllImport(Lib)] public static extern void sd_laser([MarshalAs(UnmanagedType.LPUTF8Str)] string frameJson);
     [DllImport(Lib)] public static extern int sd_camera_access(int request);
     [DllImport(Lib)] public static extern int sd_camera_start(int width, int height, FrameCallback cb);
     [DllImport(Lib)] public static extern void sd_camera_stop();

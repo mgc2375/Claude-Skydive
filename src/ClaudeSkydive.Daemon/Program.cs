@@ -120,7 +120,7 @@ internal static class Program
             {
                 var gs = Host.GestureSettings.LoadOrCreate();
                 if (Arg("--gestures-relay", "") is { Length: > 0 } relay) { gs.Relay = relay; gs.Save(); }
-                gestures = new Host.GestureReceiver(arbiter, pipeline?.Hub, ScreenCapture.Monitors, gs);
+                gestures = new Host.GestureReceiver(arbiter, pipeline?.Hub, ScreenCapture.Monitors, gs, new Overlay.LaserOverlay(ui));
                 gestures.Start();
             }
             catch (Exception ex) { Log.Error($"Gestures could not start: {ex.Message}"); }

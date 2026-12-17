@@ -1029,6 +1029,78 @@ SD_API void sd_stop(void) {
     });
 }
 
+// ============================================================== the laser pointer
+
+@interface SDLaserView : NSView
+@property(strong) NSDictionary *frameData;
+@property CGRect desk; // the desktop in CoreGraphics coordinates (top-left origin)
+@end
+
+@implementation SDLaserView
+- (BOOL)isFlipped { return YES; }
+- (NSPoint)at:(NSArray *)p { return NSMakePoint([p[0] doubleValue] - self.desk.origin.x, [p[1] doubleValue] - self.desk.origin.y); }
+- (void)drawRect:(NSRect)dirty {
+    NSDictionary *f = self.frameData;
+    for (NSDictionary *stroke in f[@"ink"] ?: @[]) {
+        NSArray *pts = stroke[@"p"];
+        if (pts.count < 2) continue;
+        double a = [stroke[@"a"] doubleValue];
+        NSBezierPath *path = [NSBezierPath bezierPath];
+        [path moveToPoint:[self at:pts[0]]];
+        for (NSUInteger i = 1; i < pts.count; i++) [path lineToPoint:[self at:pts[i]]];
+        path.lineCapStyle = NSLineCapStyleRound; path.lineJoinStyle = NSLineJoinStyleRound;
+        [[NSColor colorWithSRGBRed:1 green:0.12 blue:0.12 alpha:0.28 * a] setStroke]; path.lineWidth = 14; [path stroke];
+        [[NSColor colorWithSRGBRed:1 green:0.16 blue:0.16 alpha:0.92 * a] setStroke]; path.lineWidth = 5; [path stroke];
+    }
+    NSArray *trail = f[@"trail"] ?: @[];
+    for (NSUInteger i = 1; i < trail.count; i++) {
+        double a = MIN([trail[i - 1][2] doubleValue], [trail[i][2] doubleValue]);
+        NSBezierPath *seg = [NSBezierPath bezierPath];
+        [seg moveToPoint:[self at:trail[i - 1]]]; [seg lineToPoint:[self at:trail[i]]];
+        seg.lineCapStyle = NSLineCapStyleRound; seg.lineWidth = 2 + 9 * a;
+        [[NSColor colorWithSRGBRed:1 green:0.14 blue:0.14 alpha:0.8 * a] setStroke]; [seg stroke];
+    }
+    NSArray *dot = f[@"dot"];
+    if ([dot isKindOfClass:NSArray.class]) {
+        NSPoint c = [self at:dot];
+        [[NSColor colorWithSRGBRed:1 green:0.12 blue:0.12 alpha:0.35] setFill]; [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(c.x - 16, c.y - 16, 32, 32)] fill];
+        [[NSColor colorWithSRGBRed:1 green:0.12 blue:0.12 alpha:1] setFill]; [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(c.x - 8, c.y - 8, 16, 16)] fill];
+        [[NSColor colorWithSRGBRed:1 green:0.9 blue:0.9 alpha:0.9] setFill]; [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(c.x - 3, c.y - 3, 6, 6)] fill];
+    }
+}
+@end
+
+static NSPanel *g_laser;
+
+SD_API void sd_laser(const char *frameJson) {
+    NSDictionary *f = parse_json(frameJson);
+    if (![f isKindOfClass:NSDictionary.class]) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        BOOL empty = ![f[@"dot"] isKindOfClass:NSArray.class] && [f[@"trail"] count] == 0 && [f[@"ink"] count] == 0;
+        if (empty) { [g_laser orderOut:nil]; return; }
+        if (!g_laser) {
+            // One click-through panel over the whole desktop, above everything.
+            CGRect desk = CGRectNull;
+            CGDirectDisplayID ids[16]; uint32_t n = 0;
+            CGGetActiveDisplayList(16, ids, &n);
+            for (uint32_t i = 0; i < n; i++) desk = CGRectUnion(desk, CGDisplayBounds(ids[i]));
+            double top = NSScreen.screens.firstObject.frame.size.height;
+            NSRect frame = NSMakeRect(desk.origin.x, top - desk.origin.y - desk.size.height, desk.size.width, desk.size.height);
+            g_laser = [[NSPanel alloc] initWithContentRect:frame styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel backing:NSBackingStoreBuffered defer:NO];
+            g_laser.opaque = NO; g_laser.backgroundColor = NSColor.clearColor; g_laser.ignoresMouseEvents = YES; g_laser.hasShadow = NO;
+            g_laser.level = NSScreenSaverWindowLevel;
+            g_laser.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorStationary | NSWindowCollectionBehaviorFullScreenAuxiliary;
+            SDLaserView *v = [[SDLaserView alloc] initWithFrame:NSMakeRect(0, 0, frame.size.width, frame.size.height)];
+            v.desk = desk;
+            g_laser.contentView = v;
+        }
+        SDLaserView *v = (SDLaserView *)g_laser.contentView;
+        v.frameData = f;
+        v.needsDisplay = YES;
+        [g_laser orderFrontRegardless];
+    });
+}
+
 // ============================================================== the camera
 
 @interface SDCamera : NSObject <AVCaptureVideoDataOutputSampleBufferDelegate>

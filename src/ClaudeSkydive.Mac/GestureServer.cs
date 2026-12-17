@@ -15,7 +15,7 @@ internal static class GestureServer
 {
     private static Sd.FrameCallback? _frames; // kept alive while the camera holds it
 
-    public static int Run(string target, string code, string device, bool mirror, string? relayToken)
+    public static int Run(string target, string code, string device, bool mirror, string? relayToken, bool laser = false)
     {
         var (host, port) = GestureRelay.IsRelay(target) ? (target, 0)
             : target.LastIndexOf(':') is var i and > 0 && int.TryParse(target[(i + 1)..], out var p) ? (target[..i], p) : (target, GestureLink.DefaultPort);
@@ -24,7 +24,7 @@ internal static class GestureServer
         try { models = HandModels.EnsureAsync(m => Console.WriteLine(m), default).GetAwaiter().GetResult(); }
         catch (Exception ex) { Console.Error.WriteLine($"The hand models could not be fetched: {ex.Message}"); return 2; }
         using var tracker = new HandTracker(Path.Combine(models, HandModels.Palm), Path.Combine(models, HandModels.Hand));
-        var recognizer = new GestureRecognizer { Mirror = mirror };
+        var recognizer = new GestureRecognizer { Mirror = mirror, Laser = laser };
         using var sender = new GestureSender(host, port, code, device, relayToken);
         sender.Said += m => Console.WriteLine($"link: {m}");
 
@@ -43,6 +43,7 @@ internal static class GestureServer
         Console.WriteLine("  knuckles move the pointer | pinch thumb+index: click / drag | thumb+middle: right click");
         Console.WriteLine("  two fingers up, move up/down: scroll | open palm (hold): pause agents | fist (hold): stop");
         Console.WriteLine("  point with your index and hold still: show Claude what you mean");
+        Console.WriteLine($"  rock sign (index + pinky up), held: laser pointer {(laser ? "off" : "on")} - fingertip is the laser, pinch draws");
 
         using var stop = new CancellationTokenSource();
         Console.CancelKeyPress += (_, e) => { e.Cancel = true; stop.Cancel(); };

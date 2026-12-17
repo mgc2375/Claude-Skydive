@@ -24,6 +24,7 @@ internal static class Hands
             "fist" => new[] { false, false, false, false },
             "point" => new[] { true, false, false, false },
             "two" => new[] { true, true, false, false },
+            "rock" => new[] { true, false, false, true },
             "pinch" => new[] { true, false, false, false },        // thumb to the raised index
             "pinch-middle" => new[] { false, true, false, false }, // thumb to the raised middle finger
             _ => new[] { true, true, false, false },

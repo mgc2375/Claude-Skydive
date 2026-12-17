@@ -2,7 +2,7 @@ using System.Text.Json.Serialization;
 
 namespace ClaudeSkydive.Gestures;
 
-public enum GestureKind { Move, Down, Up, Scroll, Pause, Stop, Point, Lost }
+public enum GestureKind { Move, Down, Up, Scroll, Pause, Stop, Point, Lost, Laser, InkDown, InkUp, LaserOff }
 
 /// <summary>
 /// One gesture, as sent between devices. X and Y are 0..1 across whatever screen the receiver maps them to
@@ -15,6 +15,7 @@ public sealed record GestureEvent(GestureKind Kind, double X, double Y, MouseBut
         GestureKind.Move => $"move {X:0.000},{Y:0.000}",
         GestureKind.Down or GestureKind.Up => $"{Kind.ToString().ToLowerInvariant()} {Button.ToString().ToLowerInvariant()} at {X:0.000},{Y:0.000}",
         GestureKind.Scroll => $"scroll {Notches}",
+        GestureKind.Laser => $"laser {X:0.000},{Y:0.000}",
         _ => Kind.ToString().ToLowerInvariant(),
     };
 }
@@ -56,10 +57,15 @@ public sealed class OneEuro
 /// - open palm held: pause (or resume) every agent; fist held: emergency stop;
 /// - only the index up, held still: "point" - show Claude what is under it.
 /// Losing the hand lets go of any held button.
+/// Laser mode (toggled by holding a "rock" sign - index and pinky up - or started with Laser): the index
+/// fingertip drives a red laser dot with a trail on the other screen, a pinch draws ink; nothing clicks.
 /// </summary>
 public sealed class GestureRecognizer
 {
-    private readonly OneEuro _fx = new(), _fy = new();
+    private readonly OneEuro _fx = new(), _fy = new(), _lx = new(minCutoff: 1.5, beta: 12), _ly = new(minCutoff: 1.5, beta: 12);
+    private bool _inking;
+    /// <summary>Laser pointer mode: the fingertip is a laser, a pinch draws; no mouse at all.</summary>
+    public bool Laser { get; set; }
     private bool _leftDown, _rightPinch;
     private string _pose = "";
     private DateTime _poseSince;
@@ -87,6 +93,7 @@ public sealed class GestureRecognizer
         void Emit(GestureKind k, double x, double y, MouseButton b = MouseButton.Left, int n = 0) => events.Add(new GestureEvent(k, x, y, b, n, ++_seq));
         if (hand is null)
         {
+            if (_inking) { Emit(GestureKind.InkUp, LastX, LastY); _inking = false; }
             if (_leftDown) { Emit(GestureKind.Up, LastX, LastY); _leftDown = false; }
             if (_pose != "" || LastX >= 0) Emit(GestureKind.Lost, LastX, LastY);
             _pose = "";
@@ -123,16 +130,59 @@ public sealed class GestureRecognizer
         var pinchIndex = Reaching(Hand.IndexTip, Hand.IndexMcp) ? D(Hand.ThumbTip, Hand.IndexTip) / scale : double.MaxValue;
         var pinchMiddle = Reaching(Hand.MiddleTip, Hand.MiddleMcp) ? D(Hand.ThumbTip, Hand.MiddleTip) / scale : double.MaxValue;
 
-        // Left button: thumb + index, with hysteresis so a shaky pinch does not click twice.
-        if (!_leftDown && pinchIndex < PinchOn && pinchMiddle > PinchOn) { _leftDown = true; Emit(GestureKind.Down, sx, sy); }
+        // Left button: thumb + index, with hysteresis so a shaky pinch does not click twice. (Not in laser mode: it never clicks.)
+        if (Laser) { }
+        else if (!_leftDown && pinchIndex < PinchOn && pinchMiddle > PinchOn) { _leftDown = true; Emit(GestureKind.Down, sx, sy); }
         else if (_leftDown && pinchIndex > PinchOff && D(Hand.ThumbTip, Hand.IndexTip) / scale > PinchOff) { _leftDown = false; Emit(GestureKind.Up, sx, sy); }
         // Right click: thumb + middle, on release.
-        if (!_leftDown && !_rightPinch && pinchMiddle < PinchOn && pinchIndex > PinchOn) _rightPinch = true;
+        if (Laser) { }
+        else if (!_leftDown && !_rightPinch && pinchMiddle < PinchOn && pinchIndex > PinchOn) _rightPinch = true;
         else if (_rightPinch && pinchMiddle > PinchOff)
         {
             _rightPinch = false;
             Emit(GestureKind.Down, sx, sy, MouseButton.Right);
             Emit(GestureKind.Up, sx, sy, MouseButton.Right);
+        }
+
+        // The rock sign (index + pinky up, middle + ring folded) held: laser mode on / off.
+        var rock = index && pinky && !middle && !ring;
+        if (rock)
+        {
+            if (_pose != "rock") { _pose = "rock"; _poseSince = hand.At; _poseFired = false; }
+            else if (!_poseFired && hand.At - _poseSince >= HoldFor)
+            {
+                _poseFired = true;
+                if (_leftDown) { _leftDown = false; Emit(GestureKind.Up, sx, sy); }
+                if (_inking) { _inking = false; Emit(GestureKind.InkUp, LastX, LastY); }
+                Laser = !Laser;
+                if (!Laser) Emit(GestureKind.LaserOff, sx, sy);
+            }
+            return events;
+        }
+
+        if (Laser)
+        {
+            // The fingertip itself (a laser goes where you point), smoothed a little less than the pointer.
+            double tx = Math.Clamp((X(Hand.IndexTip) - ax0) / (ax1 - ax0), 0, 1), ty = Math.Clamp((Y(Hand.IndexTip) - ay0) / (ay1 - ay0), 0, 1);
+            tx = Math.Clamp(_lx.Filter(tx, hand.At), 0, 1);
+            ty = Math.Clamp(_ly.Filter(ty, hand.At), 0, 1);
+            var pinch = D(Hand.ThumbTip, Hand.IndexTip) / scale;
+            if (!_inking && pinch < PinchOn) { _inking = true; Emit(GestureKind.InkDown, tx, ty); }
+            else if (_inking && pinch > PinchOff) { _inking = false; Emit(GestureKind.InkUp, tx, ty); }
+            if (LastX < 0 || Math.Abs(tx - LastX) > 0.0005 || Math.Abs(ty - LastY) > 0.0005)
+            {
+                Emit(GestureKind.Laser, tx, ty);
+                LastX = tx; LastY = ty;
+            }
+            // Pause / stop still work in laser mode: safety first.
+            var lpose = index && middle && ring && pinky && thumb ? "palm" : !index && !middle && !ring && !pinky ? "fist" : "laser";
+            if (lpose != _pose) { _pose = lpose; _poseSince = hand.At; _poseFired = false; }
+            if (!_poseFired && hand.At - _poseSince >= HoldFor && (lpose is "palm" or "fist"))
+            {
+                _poseFired = true;
+                Emit(lpose == "palm" ? GestureKind.Pause : GestureKind.Stop, tx, ty);
+            }
+            return events;
         }
 
         var pose = _leftDown || _rightPinch ? "pinch"

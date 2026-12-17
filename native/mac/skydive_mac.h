@@ -80,6 +80,9 @@ SD_API void sd_overlay(const char *cursorsJson);
 SD_API void sd_run(void);
 SD_API void sd_stop(void);
 
+// ---- the laser pointer (webcam gestures): {"dot":[x,y]|null,"trail":[[x,y,alpha],...],"ink":[{"a":alpha,"p":[[x,y],...]}]}
+SD_API void sd_laser(const char *frameJson);
+
 // ---- the camera (webcam gestures)
 /// 1 = allowed, 0 = not (asks the person once when request is set).
 SD_API int sd_camera_access(int request);

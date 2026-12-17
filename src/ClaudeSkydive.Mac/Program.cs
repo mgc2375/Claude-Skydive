@@ -27,7 +27,7 @@ internal static class Program
         catch (DllNotFoundException) { Console.Error.WriteLine("libskydive.dylib is missing next to skydived (build it with native/mac/build.sh)."); return 2; }
         if (Arg("--gestures-send", "") is { Length: > 0 } target)
             return GestureServer.Run(target, Arg("--code", ""), Arg("--name", Environment.MachineName), !args.Contains("--no-mirror"),
-                Arg("--relay-token", "") is { Length: > 0 } rt ? rt : null);
+                Arg("--relay-token", "") is { Length: > 0 } rt ? rt : null, args.Contains("--laser"));
         if (args.Contains("--gesture-code")) { Console.WriteLine(GestureSettings.LoadOrCreate().Code); return 0; }
         if (args.Contains("--version")) { Console.WriteLine($"claude-skydive for macOS, helper v{Sd.sd_version()}"); return 0; }
 
@@ -104,7 +104,7 @@ internal static class Program
         {
             var gs = GestureSettings.LoadOrCreate();
             if (Arg("--gestures-relay", "") is { Length: > 0 } relay) { gs.Relay = relay; gs.Save(); }
-            gestures = new GestureReceiver(arbiter, pipeline?.Hub, Sd.Displays, gs);
+            gestures = new GestureReceiver(arbiter, pipeline?.Hub, Sd.Displays, gs, new MacLaserOverlay());
             gestures.Start();
             Console.WriteLine($"Gestures: listening on port {gs.Port}. Pairing code: {gs.Code}");
         }

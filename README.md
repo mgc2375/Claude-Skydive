@@ -393,7 +393,8 @@ number; everything else is measured.
 
 A webcam on one machine (your Mac) can control another (the office PC running Revit). Your knuckles
 move the pointer, a pinch clicks or drags, and two fingers scroll. An open palm pauses the agents and
-a fist stops them. Pointing at something and holding still shows Claude exactly what you mean.
+a fist stops them. Pointing at something and holding still shows Claude exactly what you mean. A laser pointer mode
+(rock sign) turns your fingertip into a red dot with a fading trail, and a pinch draws ink.
 
 Hand tracking (MediaPipe's models on ONNX Runtime) runs on the camera machine. Only gestures cross
 the network, encrypted with a pairing code. See `docs/gestures.md`.

@@ -72,6 +72,24 @@ rooms almost free; this fits the Workers free plan for one person's use.
 
 If your hand leaves the camera, any held button is let go.
 
+## Laser pointer mode
+
+Hold a **rock sign** (index and pinky up, middle and ring folded) for under a second to switch the
+laser on or off, or start the Mac with `--laser`.
+
+| gesture | does |
+|---|---|
+| point with your index | a red laser dot follows your **fingertip**, with a glowing trail that fades in about 0.6 s |
+| pinch thumb + index | draws red ink while you hold it. Ink fades about 4 s after you let go, so it is good for circling things. |
+| open palm / fist, held | still pause / stop the agents, as in mouse mode |
+
+The laser never moves the real mouse or clicks, so agents keep working while you point. It is drawn
+on the controlled machine:
+- **Windows:** a click-through window with real transparency.
+- **macOS:** a click-through panel drawn by libskydive.
+
+It appears in Claude's screenshots, so a brain can see what you circle.
+
 ## How it behaves on the PC
 
 - **person** (default, `"mode": "person"` in `gestures.json`): the gesture cursor is you. Agents
