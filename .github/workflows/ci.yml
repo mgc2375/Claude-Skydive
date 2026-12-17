@@ -62,3 +62,35 @@ jobs:
         with:
           name: claude-skydive-win-x64
           path: dist/claude-skydive
+
+  mac-package:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+      # The native helper: ScreenCaptureKit, Vision, AX, events, markers. Warnings are errors.
+      - run: native/mac/build.sh
+      - run: dotnet build ClaudeSkydive.sln -c Release
+      # The platform-neutral core is tested on macOS too.
+      - run: dotnet test tests/ClaudeSkydive.Tests -c Release --no-build
+      - name: Publish the tools
+        run: |
+          set -e
+          out=dist/claude-skydive
+          for rid in osx-arm64; do
+            dotnet publish src/ClaudeSkydive.Mac -c Release -r $rid --self-contained -o $out
+            dotnet publish src/ClaudeSkydive.Mcp -c Release -r $rid --self-contained -p:PublishSingleFile=true -o $out
+          done
+          cp native/mac/libskydive.dylib $out/
+          cp scripts/install-mac.sh README.md $out/
+          rm -f $out/*.pdb
+          # The daemon starts and loads its helper (no permissions are needed for this).
+          $out/skydived --version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: claude-skydive-mac-arm64
+          path: dist/claude-skydive

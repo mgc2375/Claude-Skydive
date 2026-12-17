@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The macOS daemon: the same live pipeline as on Windows (ClaudeSkydive.Host), with macOS eyes
+       (ScreenCaptureKit, Vision OCR), hands (CoreGraphics events: the real cursor, or straight into an
+       app), the accessibility layer (AX) and markers, through libskydive.dylib (native/mac).
+       Builds anywhere; runs only on macOS 13+ (macOS 14+ for ScreenCaptureKit captures). -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>ClaudeSkydive.Mac</RootNamespace>
+    <AssemblyName>skydived</AssemblyName>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\ClaudeSkydive.Core\ClaudeSkydive.Core.csproj" />
+    <ProjectReference Include="..\ClaudeSkydive.Host\ClaudeSkydive.Host.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- ONNX Runtime's native build for macOS, with Core ML (Neural Engine / GPU) for the decision model. -->
+    <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.24.4" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- Built by CI on macOS (native/mac/build.sh) and copied next to the daemon. -->
+    <None Include="..\..\native\mac\libskydive.dylib" Condition="Exists('..\..\native\mac\libskydive.dylib')" CopyToOutputDirectory="PreserveNewest" Link="libskydive.dylib" />
+  </ItemGroup>
+</Project>

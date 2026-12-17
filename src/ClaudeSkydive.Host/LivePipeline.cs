@@ -2,14 +2,13 @@ using System.Text;
 using ClaudeSkydive.Board;
 using ClaudeSkydive.Decide;
 using ClaudeSkydive.Perception;
-using ClaudeSkydive.Uia;
 
-namespace ClaudeSkydive.Daemon.Live;
+namespace ClaudeSkydive.Host;
 
-internal sealed record LiveOptions(int Hands, int Fps, string Folder, string? LayaDirectory, bool UseLaya, InputRoute HandInput = InputRoute.Auto);
+public sealed record LiveOptions(int Hands, int Fps, string Folder, string? LayaDirectory, bool UseLaya, InputRoute HandInput = InputRoute.Auto);
 
 /// <summary>Swaps in the decision model once it has loaded, so the daemon starts at once.</summary>
-internal sealed class SwappableDecider : IDecider
+public sealed class SwappableDecider : IDecider
 {
     private volatile IDecider _inner = new DirectOnlyDecider();
     public string Name => _inner.Name;
@@ -18,14 +17,15 @@ internal sealed class SwappableDecider : IDecider
 }
 
 /// <summary>Eyes (frames + UI events), the job board with its hands, the decision model and the live folder.</summary>
-internal sealed class LivePipeline : IDisposable
+public sealed class LivePipeline : IDisposable
 {
     private readonly Arbiter _arbiter;
     private readonly FrameGrabber _eyes;
-    private readonly UiEventSource? _ui;
+    private readonly IDisposable? _ui;
+    private readonly IPlatform _platform;
     private readonly SwappableDecider _decider = new();
     private readonly int _fps;
-    private readonly Direct.WindowsDirect? _direct;
+    private readonly ClaudeSkydive.Direct.IDirectRoute? _direct;
     private LayaDecider? _laya;
 
     public PerceptionHub Hub { get; } = new(new ChangeTracker(cell: 8));
@@ -34,35 +34,38 @@ internal sealed class LivePipeline : IDisposable
     public BoardScheduler Board { get; }
     public LiveFolder Folder { get; }
     public LiveServices Services { get; }
+    /// <summary>The eyes' last frame time, for self tests and the state file.</summary>
+    public double LastGrabMs => _eyes.LastGrabMs;
 
-    public LivePipeline(Arbiter arbiter, LiveOptions o)
+    public LivePipeline(Arbiter arbiter, LiveOptions o, IPlatform platform)
     {
         _arbiter = arbiter;
+        _platform = platform;
         _fps = o.Fps;
         // Agents' own markers move constantly; never count them as screen changes.
         Hub.Ignore = cell => _arbiter.List().Any(c => Intersects(cell, new RectPx(c.Position.X, c.Position.Y, 240, 44)));
-        _eyes = new FrameGrabber(Hub, o.Fps);
+        _eyes = new FrameGrabber(Hub, platform, o.Fps);
         try
         {
-            _ui = new UiEventSource((kind, info) => Hub.Add(kind, Describe(kind, info), info.Bounds is { } b ? new[] { b } : null, info));
+            _ui = platform.WatchUi((kind, info) => Hub.Add(kind, Describe(kind, info), info.Bounds is { } b ? new[] { b } : null, info), out var uiWhy);
+            if (_ui is null) Log.Error($"UI events unavailable: {uiWhy}");
         }
-        catch (Exception ex) { Log.Error($"UI Automation unavailable: {ex.Message}"); }
+        catch (Exception ex) { Log.Error($"UI events unavailable: {ex.Message}"); }
 
         var hands = new List<int>();
         for (var i = 1; i <= o.Hands; i++) hands.Add(arbiter.Acquire($"hand {i}", "#888888").Id);
         // Hands click straight into windows (each with its own pointer inside the app) when they can.
-        _direct = Direct.WindowsDirect.TryCreate(out var directWhy);
+        _direct = platform.CreateDirect(out var directWhy);
         if (_direct is not null)
         {
-            arbiter.Direct = new ClaudeSkydive.Direct.DirectInput(_direct);
+            arbiter.Direct = _direct;
             foreach (var h in hands) arbiter.SetRoute(h, o.HandInput);
         }
         Log.Info(_direct is null ? $"Direct input unavailable: {directWhy} Hands use the shared cursor." : $"Direct input: {o.HandInput} for hands.");
 
         // Local sight: text and remembered images, read on the PC (no brain turn).
-        var ocr = Sight.WindowsOcr.TryCreate(out var ocrWhy);
-        Finder = new ClaudeSkydive.Sight.Finder(new Sight.GdiScreenReader(), ocr, Hub,
-            () => Daemon.ScreenCapture.Monitors().FirstOrDefault());
+        var ocr = platform.CreateTextReader(out var ocrWhy);
+        Finder = new ClaudeSkydive.Sight.Finder(platform.Screen, ocr, Hub, () => platform.Monitors().FirstOrDefault());
         Finder.Access = arbiter.Access?.Reader;
         Hub.Access = arbiter.Access?.Reader;
         Hub.Finder = Finder;
@@ -80,8 +83,8 @@ internal sealed class LivePipeline : IDisposable
         Services = new LiveServices
         {
             Team = team,
-            Eyes = Hub, Board = Board, Folder = Folder, Render = ClipRenderer.Render, Finder = Finder, Access = arbiter.Access?.Reader,
-            Monitors = () => Daemon.ScreenCapture.Monitors(),
+            Eyes = Hub, Board = Board, Folder = Folder, Render = platform.Render, Finder = Finder, Access = arbiter.Access?.Reader,
+            Monitors = platform.Monitors,
         };
         Log.Info($"Live pipeline: {hands.Count} hands, {o.Fps} fps, folder {Folder.Root}.");
         if (o.UseLaya) _ = Task.Run(() => LoadLaya(o.LayaDirectory));
@@ -153,8 +156,8 @@ internal sealed class LivePipeline : IDisposable
         sb.AppendLine($"- eyes: {_fps} frames/s, last grab took {_eyes.LastGrabMs:0} ms");
         sb.AppendLine($"- routines: {string.Join(", ", Board.Routines!.List().Select(r => $"{r.Name} ({r.Successes}/{r.Uses})"))}");
         sb.AppendLine($"- local sight: {_sight}; remembered images: {string.Join(", ", Finder.Templates())}");
-        sb.AppendLine($"- accessibility layer: {(_arbiter.Access is null ? "off" : "UI Automation (ui actions, element targets, fallback for windows that refuse direct input)")}");
-        sb.AppendLine($"- hands' input: {(_direct is null ? "shared cursor only (mchook.dll missing)" : string.Join(", ", Board.Hands.Select(h => $"{h}={_arbiter.RouteOf(h).ToString().ToLowerInvariant()}")))}");
+        sb.AppendLine($"- accessibility layer: {(_arbiter.Access is null ? "off" : $"{_platform.AccessibilityName} (ui actions, element targets, fallback for windows that refuse direct input)")}");
+        sb.AppendLine($"- hands' input: {(_direct is null ? "shared cursor only" : string.Join(", ", Board.Hands.Select(h => $"{h}={_arbiter.RouteOf(h).ToString().ToLowerInvariant()}")))}");
         sb.AppendLine();
         sb.AppendLine("## Open jobs");
         foreach (var j in jobs.Where(j => !j.Final)) sb.AppendLine($"- {j.Id} [{j.State}] {Short(j.Judgment)}");
@@ -179,7 +182,6 @@ internal sealed class LivePipeline : IDisposable
     {
         _eyes.Dispose();
         _ui?.Dispose();
-        _direct?.Dispose();
         Folder.Dispose();
         Board.Dispose();
         _laya?.Dispose();

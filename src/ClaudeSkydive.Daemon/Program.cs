@@ -86,7 +86,8 @@ internal static class Program
         using var overlay = new OverlayManager(ui, arbiter, hideMarkers, () => context.ExitThread());
         using var control = new ControlWindow(arbiter);
         using var server = new DaemonServer(arbiter, ScreenCapture.Capture, ScreenCapture.Monitors, Log.Info, Log.Error);
-        Live.LivePipeline? pipeline = null;
+        using var platform = new WindowsPlatform();
+        Host.LivePipeline? pipeline = null;
         if (live)
         {
             var defaultHands = Math.Min(4, Math.Max(1, backend.MaxCursors - 1));
@@ -97,7 +98,7 @@ internal static class Program
             {
                 "real" => InputRoute.Real, "direct" => InputRoute.Direct, "concurrent" => InputRoute.Concurrent, "access" => InputRoute.Access, _ => InputRoute.Auto,
             };
-            pipeline = new Live.LivePipeline(arbiter, new Live.LiveOptions(hands, fps, folder, Arg("--laya", "") is { Length: > 0 } l ? l : null, !args.Contains("--no-laya"), input));
+            pipeline = new Host.LivePipeline(arbiter, new Host.LiveOptions(hands, fps, folder, Arg("--laya", "") is { Length: > 0 } l ? l : null, !args.Contains("--no-laya"), input), platform);
             server.Live = pipeline.Services;
         }
         server.Start();

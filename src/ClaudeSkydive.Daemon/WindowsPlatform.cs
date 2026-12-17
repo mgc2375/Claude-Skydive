@@ -1,59 +1,44 @@
-using System.Diagnostics;
 using System.Runtime.InteropServices;
+using ClaudeSkydive.Board;
+using ClaudeSkydive.Direct;
+using ClaudeSkydive.Host;
 using ClaudeSkydive.Perception;
+using ClaudeSkydive.Sight;
 
-namespace ClaudeSkydive.Daemon.Live;
+namespace ClaudeSkydive.Daemon;
 
-/// <summary>
-/// The eyes' camera: grabs a small copy of the whole desktop many times a second with one GDI
-/// StretchBlt (no full-resolution copy) and feeds it to the perception hub.
-/// </summary>
-internal sealed class FrameGrabber : IDisposable
+/// <summary>Windows for the shared live pipeline: GDI frames and clips, Windows OCR, UI Automation events, mchook.dll direct input.</summary>
+internal sealed class WindowsPlatform : IPlatform, IDisposable
 {
     private const int COLORONCOLOR = 3;
     private const uint SRCCOPY = 0x00CC0020, CAPTUREBLT = 0x40000000;
-    private readonly PerceptionHub _hub;
-    private readonly int _fps, _maxWidth;
-    private readonly Thread _thread;
-    private volatile bool _stop;
-    private long _seq;
+    private Direct.WindowsDirect? _direct;
 
-    public FrameGrabber(PerceptionHub hub, int fps, int maxWidth = 960)
+    public string Name => "Windows";
+    public string AccessibilityName => "UI Automation";
+    public List<RectPx> Monitors() => ScreenCapture.Monitors();
+    public ClipImage Render(ClipPlan plan, string format, int quality) => Live.ClipRenderer.Render(plan, format, quality);
+    public IScreenReader Screen { get; } = new Sight.GdiScreenReader();
+
+    public ITextReader? CreateTextReader(out string why) => Sight.WindowsOcr.TryCreate(out why);
+
+    public IDisposable? WatchUi(Action<string, UiInfo> sink, out string why)
     {
-        _hub = hub;
-        _fps = Math.Clamp(fps, 1, 60);
-        _maxWidth = maxWidth;
-        _thread = new Thread(Run) { IsBackground = true, Name = "claude-skydive eyes", Priority = ThreadPriority.AboveNormal };
-        _thread.Start();
+        why = "";
+        return new ClaudeSkydive.Uia.UiEventSource(sink);
     }
 
-    public double LastGrabMs { get; private set; }
-
-    private void Run()
+    public IDirectRoute? CreateDirect(out string why)
     {
-        var period = TimeSpan.FromSeconds(1.0 / _fps);
-        var sw = Stopwatch.StartNew();
-        while (!_stop)
-        {
-            var start = sw.Elapsed;
-            try
-            {
-                var frame = Grab();
-                if (frame is not null) _hub.AddFrame(frame);
-                _hub.Tick();
-            }
-            catch (Exception ex) { Log.Error($"frame grab: {ex.Message}"); Thread.Sleep(500); }
-            LastGrabMs = (sw.Elapsed - start).TotalMilliseconds;
-            var rest = period - (sw.Elapsed - start);
-            if (rest > TimeSpan.Zero) Thread.Sleep(rest);
-        }
+        _direct = Direct.WindowsDirect.TryCreate(out why);
+        return _direct is null ? null : new DirectInput(_direct);
     }
 
-    private Frame? Grab()
+    public Frame? GrabFrame(long seq, int maxWidth)
     {
         var screen = Native.User32.VirtualScreen();
         if (screen.Width <= 0 || screen.Height <= 0) return null;
-        var scale = Math.Max(1.0, (double)screen.Width / _maxWidth);
+        var scale = Math.Max(1.0, (double)screen.Width / maxWidth);
         int w = (int)Math.Round(screen.Width / scale), h = (int)Math.Round(screen.Height / scale);
 
         var screenDc = GetDC(IntPtr.Zero);
@@ -70,7 +55,7 @@ internal sealed class FrameGrabber : IDisposable
             Marshal.Copy(bits, bgra, 0, bgra.Length);
             var bgr = new byte[w * h * 3];
             for (int i = 0, j = 0; i < bgra.Length; i += 4, j += 3) { bgr[j] = bgra[i]; bgr[j + 1] = bgra[i + 1]; bgr[j + 2] = bgra[i + 2]; }
-            return new Frame(Interlocked.Increment(ref _seq), DateTime.UtcNow, w, h, bgr, screen);
+            return new Frame(seq, DateTime.UtcNow, w, h, bgr, screen);
         }
         finally
         {
@@ -81,11 +66,7 @@ internal sealed class FrameGrabber : IDisposable
         }
     }
 
-    public void Dispose()
-    {
-        _stop = true;
-        _thread.Join(TimeSpan.FromSeconds(2));
-    }
+    public void Dispose() => _direct?.Dispose();
 
     [StructLayout(LayoutKind.Sequential)]
     private struct BITMAPINFO

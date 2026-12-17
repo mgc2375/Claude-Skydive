@@ -9,7 +9,8 @@ public static class Keys
 
     private static readonly Dictionary<string, ushort> Named = new(StringComparer.OrdinalIgnoreCase)
     {
-        ["ctrl"] = Control, ["control"] = Control, ["shift"] = Shift, ["alt"] = Alt, ["win"] = Win, ["windows"] = Win, ["cmd"] = Win,
+        ["ctrl"] = Control, ["control"] = Control, ["shift"] = Shift, ["alt"] = Alt, ["win"] = Win, ["windows"] = Win, ["cmd"] = Win, ["command"] = Win, ["meta"] = Win,
+        ["option"] = Alt, ["opt"] = Alt,
         ["enter"] = 0x0D, ["return"] = 0x0D, ["tab"] = 0x09, ["esc"] = 0x1B, ["escape"] = 0x1B, ["space"] = 0x20,
         ["backspace"] = 0x08, ["delete"] = 0x2E, ["del"] = 0x2E, ["insert"] = 0x2D, ["ins"] = 0x2D,
         ["home"] = 0x24, ["end"] = 0x23, ["pageup"] = 0x21, ["pgup"] = 0x21, ["pagedown"] = 0x22, ["pgdn"] = 0x22,

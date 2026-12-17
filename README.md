@@ -330,3 +330,26 @@ One Claude leads, others help, and the hands are shared between them.
   now, then to the one served longest ago, so one busy brain cannot starve the rest. `priority` (10 =
   urgent) jumps the queue.
 - **Dropouts**: a helper that goes quiet for 3 minutes loses its area, and it opens again for others.
+
+## macOS
+
+The same system runs on a Mac (macOS 13+; ScreenCaptureKit captures on 14+). The brains, job board,
+Laya, teams, playbooks, routines and Claude tools are shared code (`ClaudeSkydive.Host`). Only the
+parts that touch the screen differ:
+
+- **Eyes:** ScreenCaptureKit for frames, screenshots and clips; Apple's Vision for reading text.
+- **Hands:**
+  - The real cursor through CoreGraphics, taking turns like on Windows.
+  - Events straight into each app (`CGEventPostToPid`): no shared cursor, and different apps at once.
+  - Inside one app, hands take turns gesture by gesture, and a drag is never interrupted.
+- **Accessibility (AX):** the main way to have many hands in one window at once: buttons, fields,
+  sliders, boxes, rows and menus. It also reads every app's controls as text.
+- **Decision model:** the same Laya, on Apple's Neural Engine or GPU through Core ML.
+- **Markers and hotkeys:** a coloured marker per cursor. ctrl+option+shift+P pauses and
+  ctrl+option+shift+X stops everything. A person using the mouse or keyboard pauses agents.
+
+Install from the CI artifact `claude-skydive-mac-arm64`: unpack it and run `./install-mac.sh`. Then
+start `skydived` and give it Accessibility, Screen Recording and Input Monitoring when macOS asks.
+`skydived --selftest` checks it all and says plainly what passed. The custom mouse driver is
+Windows only. On a Mac, hands are synthetic events, and DriverKit would need an Apple entitlement.
+See `docs/mac-parallel.md` for how far same-window parallel clicks can go on a Mac, and why.

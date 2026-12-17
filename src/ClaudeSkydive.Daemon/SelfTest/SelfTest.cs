@@ -129,7 +129,8 @@ internal static class SelfTest
 
             // 6. The eyes: how long one desktop frame takes.
             var hub = new ClaudeSkydive.Perception.PerceptionHub();
-            using (var grabber = new Live.FrameGrabber(hub, 15))
+            using (var platform = new WindowsPlatform())
+            using (var grabber = new Host.FrameGrabber(hub, platform, 15))
             {
                 Thread.Sleep(1200);
                 Report(hub.LastFrameAt > DateTime.UtcNow.AddSeconds(-1), "eyes", $"last frame grab took {grabber.LastGrabMs:0} ms at 15 frames/s");
