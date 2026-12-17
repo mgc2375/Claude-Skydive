@@ -143,6 +143,8 @@ public static class GestureLink
             (int)e.Kind, Math.Round(e.X, 5), Math.Round(e.Y, 5), (int)e.Button, e.Notches, e.Seq)).ToArray()),
     };
 
+    public static bool IsGestures(JsonNode m) => m["t"]?.GetValue<string>() == "g";
+
     public static IEnumerable<GestureEvent> FromMessage(JsonNode m)
     {
         if (m["t"]?.GetValue<string>() != "g") yield break;
@@ -173,6 +175,11 @@ public sealed class GestureSender : IDisposable
     private readonly SemaphoreSlim _connect = new(1, 1);
     public string? Status { get; private set; } = "not connected yet";
     public event Action<string>? Said;
+    /// <summary>Anything the other machine sends back (holo mode). Called on the link's reading task.</summary>
+    public event Action<JsonNode>? Message;
+    /// <summary>The link came up: a holo session should ask again for what it wants.</summary>
+    public event Action? Connected;
+    public bool IsConnected => _channel is not null;
 
     /// <summary>host and port of the receiver, or a relay URL (wss://...) as host.</summary>
     public GestureSender(string host, int port, string code, string device, string? relayToken = null)
@@ -202,13 +209,39 @@ public sealed class GestureSender : IDisposable
     public async Task SendAsync(IReadOnlyList<GestureEvent> events, CancellationToken ct)
     {
         if (events.Count == 0) return;
+        await SendMessageAsync(GestureLink.ToMessage(events), ct).ConfigureAwait(false);
+    }
+
+    /// <summary>Send any message on the link (gestures, or holo requests). False if the other machine cannot be reached right now.</summary>
+    public async Task<bool> SendMessageAsync(JsonNode message, CancellationToken ct)
+    {
         for (var attempt = 0; attempt < 2; attempt++)
         {
             var ch = await EnsureAsync(ct).ConfigureAwait(false);
-            if (ch is null) return; // not reachable right now: the next frame tries again
-            try { await ch.SendAsync(GestureLink.ToMessage(events), ct).ConfigureAwait(false); return; }
-            catch (Exception ex) when (ex is IOException or System.Net.WebSockets.WebSocketException) { Drop("connection lost; reconnecting"); }
+            if (ch is null) return false; // not reachable right now: the next frame tries again
+            try { await ch.SendAsync(message.DeepClone(), ct).ConfigureAwait(false); return true; }
+            catch (Exception ex) when (ex is IOException or System.Net.WebSockets.WebSocketException or ObjectDisposedException) { Drop("connection lost; reconnecting"); }
         }
+        return false;
+    }
+
+    /// <summary>Read what the other machine sends back, for as long as this channel lives.</summary>
+    private void StartReading(GestureLink.Channel ch)
+    {
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                while (await ch.ReceiveAsync(CancellationToken.None).ConfigureAwait(false) is { } m) Message?.Invoke(m);
+                if (ReferenceEquals(_channel, ch)) Drop("the other machine closed the link; reconnecting");
+            }
+            catch (Exception ex) when (ex is IOException or CryptographicException or ObjectDisposedException or JsonException or OperationCanceledException or System.Net.WebSockets.WebSocketException)
+            {
+                // A forged, changed or replayed frame ends the connection, as on the other side.
+                if (ReferenceEquals(_channel, ch)) Drop($"link ended: {ex.Message}");
+            }
+        });
+        Connected?.Invoke();
     }
 
     private DateTime _nextTry = DateTime.MinValue;
@@ -228,6 +261,7 @@ public sealed class GestureSender : IDisposable
                     _channel = await ConnectRelayAsync(ct).ConfigureAwait(false);
                     Status = $"connected through {Where}";
                     Said?.Invoke(Status);
+                    StartReading(_channel);
                     return _channel;
                 }
                 catch (Exception ex) when (ex is System.Net.WebSockets.WebSocketException or IOException or OperationCanceledException or CryptographicException or TimeoutException)
@@ -248,6 +282,7 @@ public sealed class GestureSender : IDisposable
                 _channel = await GestureLink.ConnectAsync(tcp.GetStream(), _key, _device, ct).ConfigureAwait(false);
                 Status = $"connected to {_host}:{_port}";
                 Said?.Invoke(Status);
+                StartReading(_channel);
                 return _channel;
             }
             catch (Exception ex) when (ex is SocketException or IOException or OperationCanceledException or CryptographicException)
@@ -265,8 +300,9 @@ public sealed class GestureSender : IDisposable
 
     private void Drop(string why)
     {
-        _channel?.Dispose();
+        var ch = _channel;
         _channel = null;
+        ch?.Dispose();
         Status = why;
         Said?.Invoke(why);
     }
@@ -282,6 +318,10 @@ public sealed class GestureListener : IDisposable
     private readonly Func<string, GestureEvent, Task> _onEvent;
     private readonly CancellationTokenSource _cts = new();
     public event Action<string>? Said;
+    /// <summary>Anything on the link that is not gestures (holo mode), with the channel to answer on.</summary>
+    public Func<string, JsonNode, GestureLink.Channel, Task>? OnMessage { get; set; }
+    /// <summary>A paired sender connected (true) or left (false).</summary>
+    public Action<GestureLink.Channel, bool>? OnChannel { get; set; }
     public int Port => ((IPEndPoint)_listener.LocalEndpoint).Port;
 
     public GestureListener(IPAddress address, int port, string code, Func<string, GestureEvent, Task> onEvent)
@@ -317,11 +357,25 @@ public sealed class GestureListener : IDisposable
         {
             (ch, var device) = await GestureLink.AcceptAsync(tcp.GetStream(), _key, _cts.Token).ConfigureAwait(false);
             Said?.Invoke($"gestures from {device} ({from}) connected");
-            while (await ch.ReceiveAsync(_cts.Token).ConfigureAwait(false) is { } m)
-                foreach (var e in GestureLink.FromMessage(m))
-                    await _onEvent(device, e).ConfigureAwait(false);
+            OnChannel?.Invoke(ch, true);
+            try
+            {
+                while (await ch.ReceiveAsync(_cts.Token).ConfigureAwait(false) is { } m)
+                {
+                    if (GestureLink.IsGestures(m))
+                        foreach (var e in GestureLink.FromMessage(m))
+                            await _onEvent(device, e).ConfigureAwait(false);
+                    else if (OnMessage is { } other)
+                        await other(device, m, ch).ConfigureAwait(false);
+                }
+            }
+            finally
+            {
+                OnChannel?.Invoke(ch, false);
+                // Whatever ended the connection, let go of anything held.
+                await _onEvent(device, new GestureEvent(GestureKind.Lost, 0, 0)).ConfigureAwait(false);
+            }
             Said?.Invoke($"gestures from {device} disconnected");
-            await _onEvent(device, new GestureEvent(GestureKind.Lost, 0, 0)).ConfigureAwait(false);
         }
         catch (CryptographicException ex) { Said?.Invoke($"refused gestures from {from}: {ex.Message} (wrong pairing code?)"); }
         catch (Exception ex) when (ex is IOException or OperationCanceledException or SocketException or JsonException) { Said?.Invoke($"gestures from {from} ended: {ex.Message}"); }

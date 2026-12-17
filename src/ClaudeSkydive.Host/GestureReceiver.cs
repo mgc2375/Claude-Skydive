@@ -217,6 +217,7 @@ public sealed class GestureReceiver : IDisposable
     private readonly GestureListener? _listener;
     private readonly GestureRelayReceiver? _relay;
     private readonly GestureSink _sink;
+    private readonly HoloBridge _holo;
     public GestureSettings Settings { get; }
 
     public GestureReceiver(Arbiter arbiter, PerceptionHub? eyes, Func<List<RectPx>> monitors, GestureSettings settings, ILaserOverlay? laser = null)
@@ -232,16 +233,23 @@ public sealed class GestureReceiver : IDisposable
         _sink = new GestureSink(arbiter, eyes, Screen, settings.Mode != "hand", laser);
         _sink.Said += m => { Log.Info($"Gestures: {m}"); eyes?.Add(PerceptionEvent.Note, $"gestures: {m}"); };
         void Say(string m) { Log.Info($"Gestures: {m}"); eyes?.Add(PerceptionEvent.Note, $"gestures: {m}"); }
+        // Holo mode: the same link carries the Revit model to the Mac and picks back.
+        _holo = new HoloBridge(eyes);
+        _holo.Said += m => { Log.Info($"Holo: {m}"); eyes?.Add(PerceptionEvent.Note, $"holo: {m}"); };
         // Direct (LAN, VPN, Tailscale) unless "listen" is "off"; and through the relay when one is set.
         if (!string.Equals(settings.Listen, "off", StringComparison.OrdinalIgnoreCase))
         {
             _listener = new GestureListener(IPAddress.Parse(settings.Listen), settings.Port, settings.Code, _sink.OnEvent);
             _listener.Said += Say;
+            _listener.OnMessage = _holo.OnMac;
+            _listener.OnChannel = _holo.OnChannel;
         }
         if (!string.IsNullOrWhiteSpace(settings.Relay))
         {
             _relay = new GestureRelayReceiver(settings.Relay, settings.Code, settings.RelayToken, _sink.OnEvent);
             _relay.Said += Say;
+            _relay.OnMessage = _holo.OnMac;
+            _relay.OnChannel = _holo.OnChannel;
         }
     }
 
@@ -259,6 +267,7 @@ public sealed class GestureReceiver : IDisposable
     {
         _listener?.Dispose();
         _relay?.Dispose();
+        _holo.Dispose();
         _sink.Dispose();
     }
 }

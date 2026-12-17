@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Revit add-in for holo mode (docs/holo.md). net48 loads in Revit 2023 and 2024, net8.0-windows
+       in Revit 2025 and 2026. Compiles anywhere against the Nice3point reference assemblies; it only
+       runs inside Revit on Windows. -->
+  <PropertyGroup>
+    <TargetFrameworks>net48;net8.0-windows</TargetFrameworks>
+    <RootNamespace>ClaudeSkydive.Revit</RootNamespace>
+    <AssemblyName>ClaudeSkydive.Revit</AssemblyName>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <PlatformTarget>x64</PlatformTarget>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(TargetFramework)' == 'net48'">
+    <RevitApiVersion>2023.1.90</RevitApiVersion>
+    <DefineConstants>$(DefineConstants);REVIT2023</DefineConstants>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(TargetFramework)' == 'net8.0-windows'">
+    <RevitApiVersion>2025.4.60</RevitApiVersion>
+    <DefineConstants>$(DefineConstants);REVIT2025</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- Reference assemblies only: Revit supplies the real ones at run time. -->
+    <PackageReference Include="Nice3point.Revit.Api.RevitAPI" Version="$(RevitApiVersion)" ExcludeAssets="runtime" PrivateAssets="all" />
+    <PackageReference Include="Nice3point.Revit.Api.RevitAPIUI" Version="$(RevitApiVersion)" ExcludeAssets="runtime" PrivateAssets="all" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\ClaudeSkydive.Holo\ClaudeSkydive.Holo.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="ClaudeSkydive.Revit.addin" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

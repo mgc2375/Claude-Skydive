@@ -90,6 +90,11 @@ on the controlled machine:
 
 It appears in Claude's screenshots, so a brain can see what you circle.
 
+## With AR glasses: look and pinch
+
+Add `--gaze` on the Mac and run rokid-spatial's Remote PC mode. Your head then aims the pointer and
+your hand fine-tunes it and clicks. See `look-and-pinch.md`.
+
 ## How it behaves on the PC
 
 - **person** (default, `"mode": "person"` in `gestures.json`): the gesture cursor is you. Agents
