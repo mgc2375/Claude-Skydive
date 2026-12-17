@@ -1,4 +1,4 @@
-# multi-cursor
+# Claude-Skydive
 
 Claude works a Windows desktop live, with the seeing and thinking separate from the doing:
 
@@ -13,7 +13,7 @@ Claude works a Windows desktop live, with the seeing and thinking separate from 
   unsure, or the action is destructive and it is not sure enough, the job goes back to a brain.
 * **Hands** (several mice): free hands carry out jobs in parallel. Each action runs as one
   uninterrupted gesture and is checked before any button goes down.
-* **Live folder** (`%LOCALAPPDATA%\MultiCursor\live`): `state.md`, `events.jsonl`, `clips/`,
+* **Live folder** (`%LOCALAPPDATA%\ClaudeSkydive\live`): `state.md`, `events.jsonl`, `clips/`,
   `jobs/results/`. A brain can also post jobs by dropping JSON into `jobs/inbox/`.
 
 > **Status: not yet run on Windows.** What is tested off Windows:
@@ -29,9 +29,9 @@ Claude works a Windows desktop live, with the seeing and thinking separate from 
 ## How it works
 
 ```
- Claude agent A ── multicursor-mcp (cursor "alpha") ─┐
- Claude agent B ── multicursor-mcp (cursor "beta")  ─┼─ 127.0.0.1 ── multicursord ── arbiter ── backend ──> Windows input
- Claude agent C ── multicursor-mcp (cursor "gamma") ─┘                    │                     │
+ Claude agent A ── claude-skydive-mcp (cursor "alpha") ─┐
+ Claude agent B ── claude-skydive-mcp (cursor "beta")  ─┼─ 127.0.0.1 ── skydived ── arbiter ── backend ──> Windows input
+ Claude agent C ── claude-skydive-mcp (cursor "gamma") ─┘                    │                     │
                                                                       overlay:              driver: one virtual
                                                                       one marker per        HID mouse per cursor
                                                                       cursor                (or SendInput fallback)
@@ -41,12 +41,12 @@ Claude works a Windows desktop live, with the seeing and thinking separate from 
   N separate virtual mice (default 4, up to 16). Each cursor's input comes from its own device.
   Windows and apps reading Raw Input see N distinct mice, and the daemon can tell them apart from
   your real mouse.
-* **Daemon** (`multicursord.exe`): one per Windows session, in the tray.
+* **Daemon** (`skydived.exe`): one per Windows session, in the tray.
   * It owns the real input stream and draws each cursor as a coloured arrow with its agent's name.
   * The **arbiter** schedules all cursors onto Windows' input. A cursor's marker moves freely. When it acts, its whole gesture runs as one uninterrupted unit: a click, a drag, a double click, a click-then-type. Gestures from different cursors never interleave.
   * A cursor holding a button owns the stream until it lets go. It is let go for it after 30 s without activity.
   * Before any button goes down, the daemon checks the pointer actually arrived where it was sent. If not, nothing is pressed.
-* **MCP server** (`multicursor-mcp.exe`): one per agent, and each holds one cursor. Tools:
+* **MCP server** (`claude-skydive-mcp.exe`): one per agent, and each holds one cursor. Tools:
   * `cursor_screenshot` and `cursor_zoom`
   * `cursor_move`, `cursor_click`, `cursor_drag`, `cursor_press` / `cursor_release`, `cursor_scroll`, `cursor_hover`
   * `cursor_type`, `cursor_keys`
@@ -54,7 +54,7 @@ Claude works a Windows desktop live, with the seeing and thinking separate from 
   * `cursor_status`
 
   Agents give coordinates as positions in their latest screenshot, and they are mapped to exact screen pixels.
-* **Installer** (`multicursor-install.exe`): creates, removes or reconfigures the driver's device, without devcon.
+* **Installer** (`claude-skydive-install.exe`): creates, removes or reconfigures the driver's device, without devcon.
 
 ### People come first
 
@@ -111,9 +111,9 @@ Screenshots:
 
 ## Install
 
-Download the `multi-cursor-win-x64` artifact from the latest CI run and unzip it.
+Download the `claude-skydive-win-x64` artifact from the latest CI run and unzip it.
 
-**Without the driver** (works immediately): run `multicursord.exe`. It falls back to the SendInput
+**Without the driver** (works immediately): run `skydived.exe`. It falls back to the SendInput
 backend: same cursors, markers and scheduling, but all input comes from one device.
 
 **With the driver** (separate devices). In an elevated PowerShell in the unzipped folder:
@@ -121,7 +121,7 @@ backend: same cursors, markers and scheduling, but all input comes from one devi
 ```powershell
 .\install-driver.ps1 -EnableTestSigning   # first time: turns on test signing, then reboot
 .\install-driver.ps1                      # trusts the test certificate, installs the device
-.\multicursor-install.exe set-count 6     # optional: number of virtual mice (1-16)
+.\claude-skydive-install.exe set-count 6     # optional: number of virtual mice (1-16)
 ```
 
 The driver is test-signed, so Windows only loads it with test signing on, and that needs Secure
@@ -225,26 +225,26 @@ apps; the real numbers come from running it on Windows.
 
 ## Connect agents
 
-Each agent launches its own `multicursor-mcp.exe` with a different name.
+Each agent launches its own `claude-skydive-mcp.exe` with a different name.
 
 Claude Code:
 
 ```powershell
-claude mcp add cursor -e MULTI_CURSOR_NAME=alpha -- C:\tools\multi-cursor\multicursor-mcp.exe
+claude mcp add cursor -e CLAUDE_SKYDIVE_NAME=alpha -- C:\tools\claude-skydive\claude-skydive-mcp.exe
 ```
 
 Claude Desktop (`claude_desktop_config.json`):
 
 ```json
-{ "mcpServers": { "cursor": { "command": "C:\\tools\\multi-cursor\\multicursor-mcp.exe", "env": { "MULTI_CURSOR_NAME": "alpha" } } } }
+{ "mcpServers": { "cursor": { "command": "C:\\tools\\claude-skydive\\claude-skydive-mcp.exe", "env": { "CLAUDE_SKYDIVE_NAME": "alpha" } } } }
 ```
 
-Optional `MULTI_CURSOR_COLOR` (e.g. `#3E63DD`). Start `multicursord.exe` before the agents.
+Optional `CLAUDE_SKYDIVE_COLOR` (e.g. `#3E63DD`). Start `skydived.exe` before the agents.
 
 ## Daemon options
 
 ```
-multicursord.exe [--backend auto|driver|sendinput] [--cursors N] [--hide-markers-in-screenshots]
+skydived.exe [--backend auto|driver|sendinput] [--cursors N] [--hide-markers-in-screenshots]
                  [--hands N] [--fps N] [--live-dir DIR] [--laya DIR] [--no-laya] [--no-live]
                  [--input auto|direct|concurrent|real]
 ```
@@ -252,16 +252,16 @@ multicursord.exe [--backend auto|driver|sendinput] [--cursors N] [--hide-markers
 * `--cursors` sets the cursor count for the SendInput backend; the driver backend uses the driver's count.
 * `--hide-markers-in-screenshots` keeps the markers visible to you but out of agents' screenshots.
 
-Files are in `%LOCALAPPDATA%\MultiCursor`:
+Files are in `%LOCALAPPDATA%\ClaudeSkydive`:
 * `daemon.json`: the port and a per-run secret.
 * `daemon.log`: the log.
 
 ## Build and test
 
 ```
-dotnet build MultiCursor.sln -c Release      # any OS (the Windows projects build with EnableWindowsTargeting)
-dotnet test tests/MultiCursor.Tests          # any OS
-msbuild driver\MultiCursorVhf.vcxproj /p:Configuration=Release /p:Platform=x64   # Windows + WDK
+dotnet build ClaudeSkydive.sln -c Release      # any OS (the Windows projects build with EnableWindowsTargeting)
+dotnet test tests/ClaudeSkydive.Tests          # any OS
+msbuild driver\ClaudeSkydiveVhf.vcxproj /p:Configuration=Release /p:Platform=x64   # Windows + WDK
 ```
 
 ## Known limits
@@ -273,7 +273,7 @@ msbuild driver\MultiCursorVhf.vcxproj /p:Configuration=Release /p:Platform=x64  
 ## First run on a new PC: the self test
 
 ```
-multicursord --selftest
+skydived --selftest
 ```
 
 It opens a small test window and, in about 20 seconds, checks the things that only Windows can show:

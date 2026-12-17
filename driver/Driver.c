@@ -1,9 +1,9 @@
 /*
- * multi-cursor virtual pointer driver.
+ * claude-skydive virtual pointer driver.
  *
  * A root-enumerated KMDF driver that uses the Virtual HID Framework (VHF) to create N separate
- * absolute-pointing HID mice. User mode (the multi-cursor daemon) sends reports for a given cursor
- * through IOCTL_MULTICURSOR_REPORT, and each lands on that cursor's own HID device. Windows and
+ * absolute-pointing HID mice. User mode (the claude-skydive daemon) sends reports for a given cursor
+ * through IOCTL_CLAUDESKYDIVE_REPORT, and each lands on that cursor's own HID device. Windows and
  * applications reading Raw Input therefore see N distinct mice, and the daemon can tell its own
  * devices apart from a person's real mouse.
  *
@@ -75,12 +75,12 @@ typedef struct _MOUSE_INPUT_REPORT {
 #include <poppack.h>
 
 C_ASSERT(sizeof(MOUSE_INPUT_REPORT) == 7);
-C_ASSERT(sizeof(MULTICURSOR_REPORT) == 12);
+C_ASSERT(sizeof(CLAUDESKYDIVE_REPORT) == 12);
 
 typedef struct _DEVICE_CONTEXT {
     ULONG CursorCount;                          /* how many VHF devices exist */
-    VHFHANDLE Vhf[MULTICURSOR_MAX_CURSORS];
-    WCHAR InstanceIds[MULTICURSOR_MAX_CURSORS][16];
+    VHFHANDLE Vhf[CLAUDESKYDIVE_MAX_CURSORS];
+    WCHAR InstanceIds[CLAUDESKYDIVE_MAX_CURSORS][16];
     BOOLEAN Started;
 } DEVICE_CONTEXT, *PDEVICE_CONTEXT;
 
@@ -124,7 +124,7 @@ McReadCursorCount(_In_ WDFDEVICE Device)
         WdfRegistryClose(key);
     }
     if (value < 1) value = 1;
-    if (value > MULTICURSOR_MAX_CURSORS) value = MULTICURSOR_MAX_CURSORS;
+    if (value > CLAUDESKYDIVE_MAX_CURSORS) value = CLAUDESKYDIVE_MAX_CURSORS;
     return value;
 }
 
@@ -165,7 +165,7 @@ McEvtDeviceAdd(_In_ WDFDRIVER Driver, _Inout_ PWDFDEVICE_INIT DeviceInit)
         VHF_CONFIG_INIT(&vhfConfig, WdfDeviceWdmGetDeviceObject(device), sizeof(MouseReportDescriptor), (PUCHAR)MouseReportDescriptor);
         vhfConfig.VendorID = MC_VENDOR_ID;
         vhfConfig.ProductID = (USHORT)(MC_PRODUCT_ID_BASE + i);
-        vhfConfig.VersionNumber = MULTICURSOR_VERSION;
+        vhfConfig.VersionNumber = CLAUDESKYDIVE_VERSION;
         /* A distinct instance id per cursor, so PnP keeps N separate devices. */
         status = RtlStringCchPrintfW(ctx->InstanceIds[i], RTL_NUMBER_OF(ctx->InstanceIds[i]), L"Cursor%02u", i);
         if (!NT_SUCCESS(status)) break;
@@ -178,7 +178,7 @@ McEvtDeviceAdd(_In_ WDFDRIVER Driver, _Inout_ PWDFDEVICE_INIT DeviceInit)
     }
     if (ctx->CursorCount == 0) return NT_SUCCESS(status) ? STATUS_UNSUCCESSFUL : status;
 
-    status = WdfDeviceCreateDeviceInterface(device, &GUID_DEVINTERFACE_MULTICURSOR, NULL);
+    status = WdfDeviceCreateDeviceInterface(device, &GUID_DEVINTERFACE_CLAUDESKYDIVE, NULL);
     if (!NT_SUCCESS(status)) return status;
 
     /* Sequential: reports from the daemon are applied strictly in the order sent. */
@@ -223,7 +223,7 @@ McEvtDeviceCleanup(_In_ WDFOBJECT Object)
     ULONG i;
 
     PAGED_CODE();
-    for (i = 0; i < MULTICURSOR_MAX_CURSORS; i++) {
+    for (i = 0; i < CLAUDESKYDIVE_MAX_CURSORS; i++) {
         if (ctx->Vhf[i] != NULL) {
             VhfDelete(ctx->Vhf[i], TRUE);
             ctx->Vhf[i] = NULL;
@@ -233,13 +233,13 @@ McEvtDeviceCleanup(_In_ WDFOBJECT Object)
 }
 
 static NTSTATUS
-McSubmit(_In_ PDEVICE_CONTEXT Ctx, _In_ const MULTICURSOR_REPORT* In)
+McSubmit(_In_ PDEVICE_CONTEXT Ctx, _In_ const CLAUDESKYDIVE_REPORT* In)
 {
     MOUSE_INPUT_REPORT report;
     HID_XFER_PACKET packet;
 
     if (In->Cursor >= Ctx->CursorCount || Ctx->Vhf[In->Cursor] == NULL) return STATUS_INVALID_PARAMETER;
-    if (In->X > MULTICURSOR_ABS_MAX || In->Y > MULTICURSOR_ABS_MAX) return STATUS_INVALID_PARAMETER;
+    if (In->X > CLAUDESKYDIVE_ABS_MAX || In->Y > CLAUDESKYDIVE_ABS_MAX) return STATUS_INVALID_PARAMETER;
     if (In->Wheel == -128 || In->HWheel == -128) return STATUS_INVALID_PARAMETER;
 
     report.Buttons = (UCHAR)(In->Buttons & 0x1F);
@@ -265,28 +265,28 @@ McEvtIoDeviceControl(_In_ WDFQUEUE Queue, _In_ WDFREQUEST Request, _In_ size_t O
     UNREFERENCED_PARAMETER(OutputBufferLength);
 
     switch (IoControlCode) {
-    case IOCTL_MULTICURSOR_GET_INFO: {
-        PMULTICURSOR_INFO out;
-        status = WdfRequestRetrieveOutputBuffer(Request, sizeof(MULTICURSOR_INFO), (PVOID*)&out, NULL);
+    case IOCTL_CLAUDESKYDIVE_GET_INFO: {
+        PCLAUDESKYDIVE_INFO out;
+        status = WdfRequestRetrieveOutputBuffer(Request, sizeof(CLAUDESKYDIVE_INFO), (PVOID*)&out, NULL);
         if (NT_SUCCESS(status)) {
-            out->Version = MULTICURSOR_VERSION;
+            out->Version = CLAUDESKYDIVE_VERSION;
             out->CursorCount = ctx->CursorCount;
             out->VendorId = MC_VENDOR_ID;
             out->ProductIdBase = MC_PRODUCT_ID_BASE;
-            info = sizeof(MULTICURSOR_INFO);
+            info = sizeof(CLAUDESKYDIVE_INFO);
         }
         break;
     }
-    case IOCTL_MULTICURSOR_REPORT: {
-        PMULTICURSOR_REPORT in;
+    case IOCTL_CLAUDESKYDIVE_REPORT: {
+        PCLAUDESKYDIVE_REPORT in;
         size_t length, count, i;
-        if (InputBufferLength == 0 || InputBufferLength % sizeof(MULTICURSOR_REPORT) != 0) {
+        if (InputBufferLength == 0 || InputBufferLength % sizeof(CLAUDESKYDIVE_REPORT) != 0) {
             status = STATUS_INVALID_BUFFER_SIZE;
             break;
         }
-        status = WdfRequestRetrieveInputBuffer(Request, sizeof(MULTICURSOR_REPORT), (PVOID*)&in, &length);
+        status = WdfRequestRetrieveInputBuffer(Request, sizeof(CLAUDESKYDIVE_REPORT), (PVOID*)&in, &length);
         if (!NT_SUCCESS(status)) break;
-        count = length / sizeof(MULTICURSOR_REPORT);
+        count = length / sizeof(CLAUDESKYDIVE_REPORT);
         for (i = 0; i < count; i++) {
             status = McSubmit(ctx, &in[i]);
             if (!NT_SUCCESS(status)) break;
