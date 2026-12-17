@@ -171,6 +171,10 @@ public sealed class GestureRelayReceiver : IDisposable
     private readonly Func<string, GestureEvent, Task> _onEvent;
     private readonly CancellationTokenSource _cts = new();
     public event Action<string>? Said;
+    /// <summary>Anything on the link that is not gestures (holo mode), with the channel to answer on.</summary>
+    public Func<string, System.Text.Json.Nodes.JsonNode, GestureLink.Channel, Task>? OnMessage { get; set; }
+    /// <summary>A paired sender connected (true) or left (false).</summary>
+    public Action<GestureLink.Channel, bool>? OnChannel { get; set; }
 
     public GestureRelayReceiver(string relay, string code, string? token, Func<string, GestureEvent, Task> onEvent)
     {
@@ -211,11 +215,24 @@ public sealed class GestureRelayReceiver : IDisposable
         {
             (ch, var device) = await GestureLink.AcceptAsync(s, _key, _cts.Token).ConfigureAwait(false);
             Said?.Invoke($"gestures from {device} connected (relay)");
-            while (await ch.ReceiveAsync(_cts.Token).ConfigureAwait(false) is { } m)
-                foreach (var e in GestureLink.FromMessage(m))
-                    await _onEvent(device, e).ConfigureAwait(false);
+            OnChannel?.Invoke(ch, true);
+            try
+            {
+                while (await ch.ReceiveAsync(_cts.Token).ConfigureAwait(false) is { } m)
+                {
+                    if (GestureLink.IsGestures(m))
+                        foreach (var e in GestureLink.FromMessage(m))
+                            await _onEvent(device, e).ConfigureAwait(false);
+                    else if (OnMessage is { } other)
+                        await other(device, m, ch).ConfigureAwait(false);
+                }
+            }
+            finally
+            {
+                OnChannel?.Invoke(ch, false);
+                await _onEvent(device, new GestureEvent(GestureKind.Lost, 0, 0)).ConfigureAwait(false);
+            }
             Said?.Invoke($"gestures from {device} disconnected");
-            await _onEvent(device, new GestureEvent(GestureKind.Lost, 0, 0)).ConfigureAwait(false);
         }
         catch (CryptographicException ex) { Said?.Invoke($"refused gestures through the relay: {ex.Message} (wrong pairing code?)"); }
         catch (Exception ex) when (ex is IOException or OperationCanceledException or JsonException or WebSocketException) { Said?.Invoke($"relay session ended: {ex.Message}"); }

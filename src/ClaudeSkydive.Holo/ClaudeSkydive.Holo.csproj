@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Holo mode's wire format (docs/holo.md): message types, the geometry encoding and the add-in's
+       loopback server. No Revit API and no packages, so the Revit add-in (net48 and net8) and the Mac
+       side can share it. -->
+  <PropertyGroup>
+    <TargetFrameworks>netstandard2.0;net8.0</TargetFrameworks>
+    <RootNamespace>ClaudeSkydive.Holo</RootNamespace>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="ClaudeSkydive.Holo.Tests" />
+  </ItemGroup>
+</Project>

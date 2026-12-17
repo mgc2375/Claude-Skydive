@@ -71,7 +71,56 @@ public sealed class HandTracker : IDisposable
     }
 
     /// <summary>Forget the hand (the next frame detects again).</summary>
-    public void Reset() => _roi = null;
+    public void Reset() { _roi = null; _rois.Clear(); }
+
+    private readonly List<Roi> _rois = new();
+    private int _frames;
+    /// <summary>With fewer hands than wanted, look for a new one every this many frames (detection is the slow model).</summary>
+    public int RedetectEvery { get; init; } = 6;
+
+    /// <summary>
+    /// Up to <paramref name="maxHands"/> hands (two for holo mode's two-handed gestures). Each found hand is
+    /// followed from its own crop as in <see cref="Track"/>; the palm detector runs only when a hand is
+    /// missing, and then only every few frames, so two hands cost about two landmark passes a frame.
+    /// The order is stable: a hand keeps its place while it stays in view.
+    /// </summary>
+    public IReadOnlyList<Hand> TrackAll(CameraFrame f, int maxHands = 2)
+    {
+        _frames++;
+        var hands = new List<Hand>(maxHands);
+        var kept = new List<Roi>(maxHands);
+        foreach (var roi in _rois)
+        {
+            var (points, score) = Landmarks(f, roi);
+            if (score < TrackThreshold) continue;
+            var next = RoiFromHand(points);
+            // Two crops that slid onto the same hand: keep the first.
+            if (kept.Any(k => Near(k, next))) continue;
+            kept.Add(next);
+            hands.Add(new Hand(points, score, f.At));
+        }
+        if (kept.Count < maxHands && (kept.Count == 0 || _frames % RedetectEvery == 0))
+        {
+            foreach (var roi in DetectPalms(f, maxHands - kept.Count, kept))
+            {
+                var (points, score) = Landmarks(f, roi);
+                if (score < TrackThreshold) continue;
+                var next = RoiFromHand(points);
+                if (kept.Any(k => Near(k, next))) continue;
+                kept.Add(next);
+                hands.Add(new Hand(points, score, f.At));
+            }
+        }
+        _rois.Clear();
+        _rois.AddRange(kept);
+        return hands;
+    }
+
+    private static bool Near(Roi a, Roi b)
+    {
+        var d = MathF.Sqrt((a.Cx - b.Cx) * (a.Cx - b.Cx) + (a.Cy - b.Cy) * (a.Cy - b.Cy));
+        return d < 0.35f * Math.Max(a.Side, b.Side);
+    }
 
     public Hand? Track(CameraFrame f)
     {
@@ -95,7 +144,10 @@ public sealed class HandTracker : IDisposable
 
     // ------------------------------------------------------------------ palm detection
 
-    internal Roi? DetectPalm(CameraFrame f)
+    internal Roi? DetectPalm(CameraFrame f) => DetectPalms(f, 1, Array.Empty<Roi>()).Select(r => (Roi?)r).FirstOrDefault();
+
+    /// <summary>The best <paramref name="max"/> palms, apart from each other and from hands already followed.</summary>
+    internal List<Roi> DetectPalms(CameraFrame f, int max, IReadOnlyList<Roi> exclude)
     {
         // Letterbox the frame into 192x192, keeping its aspect.
         var r = (float)PalmSize / Math.Max(f.Width, f.Height);
@@ -120,26 +172,31 @@ public sealed class HandTracker : IDisposable
         }
         if (reg is null || scores is null) throw new InvalidOperationException("unexpected palm model outputs");
         var n = _anchors.Length / 2;
-        int best = -1;
-        double bestScore = DetectThreshold;
+        var candidates = new List<(int I, double S)>();
         for (var i = 0; i < n; i++)
         {
             var s = 1 / (1 + Math.Exp(-Math.Clamp(scores[0, i, 0], -50f, 50f)));
-            if (s > bestScore) { bestScore = s; best = i; }
+            if (s > DetectThreshold) candidates.Add((i, s));
         }
-        if (best < 0) return null;
-        // Keypoints 0 (wrist) and 2 (middle finger base), in letterbox-normalised units, back to frame pixels.
-        Pt Kp(int k) => ToFrame(reg[0, best, 4 + 2 * k] / PalmSize + _anchors[2 * best], reg[0, best, 5 + 2 * k] / PalmSize + _anchors[2 * best + 1]);
         Pt ToFrame(float nx, float ny) => new((nx * PalmSize - padX) / r, (ny * PalmSize - padY) / r);
-        var box = ToFrame(reg[0, best, 0] / PalmSize + _anchors[2 * best], reg[0, best, 1] / PalmSize + _anchors[2 * best + 1]);
-        float bw = reg[0, best, 2] / r, bh = reg[0, best, 3] / r;
-        var wrist = Kp(0);
-        var middle = Kp(2);
-        var angle = Upright(wrist, middle);
-        // MediaPipe's palm-to-hand crop: shifted towards the fingers by half the palm, 2.6x its size.
-        var size = Math.Max(bw, bh);
-        var (ux, uy) = Up(angle);
-        return new Roi(box.X + ux * 0.5f * size, box.Y + uy * 0.5f * size, size * 2.6f, angle);
+        var found = new List<Roi>();
+        foreach (var (best, _) in candidates.OrderByDescending(c => c.S))
+        {
+            if (found.Count >= max) break;
+            // Keypoints 0 (wrist) and 2 (middle finger base), in letterbox-normalised units, back to frame pixels.
+            Pt Kp(int k) => ToFrame(reg[0, best, 4 + 2 * k] / PalmSize + _anchors[2 * best], reg[0, best, 5 + 2 * k] / PalmSize + _anchors[2 * best + 1]);
+            var box = ToFrame(reg[0, best, 0] / PalmSize + _anchors[2 * best], reg[0, best, 1] / PalmSize + _anchors[2 * best + 1]);
+            float bw = reg[0, best, 2] / r, bh = reg[0, best, 3] / r;
+            var angle = Upright(Kp(0), Kp(2));
+            // MediaPipe's palm-to-hand crop: shifted towards the fingers by half the palm, 2.6x its size.
+            var size = Math.Max(bw, bh);
+            var (ux, uy) = Up(angle);
+            var roi = new Roi(box.X + ux * 0.5f * size, box.Y + uy * 0.5f * size, size * 2.6f, angle);
+            // Overlapping anchors fire on the same palm: keep one per hand (a cheap non-maximum suppression).
+            if (found.Concat(exclude).Any(o => Near(o, roi))) continue;
+            found.Add(roi);
+        }
+        return found;
     }
 
     // ------------------------------------------------------------------ landmarks

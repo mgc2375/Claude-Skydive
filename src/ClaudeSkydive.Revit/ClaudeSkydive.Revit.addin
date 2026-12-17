@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Copy this file and ClaudeSkydive.Revit.dll + ClaudeSkydive.Holo.dll to
+     %APPDATA%\Autodesk\Revit\Addins\<year>\ (see docs/holo.md). If the dlls live elsewhere,
+     make Assembly an absolute path. -->
+<RevitAddIns>
+  <AddIn Type="Application">
+    <Name>Claude-Skydive Holo</Name>
+    <Assembly>ClaudeSkydive.Revit.dll</Assembly>
+    <AddInId>6E0C2B6A-3C5D-4E39-9B7A-6D1F2E8C4A71</AddInId>
+    <FullClassName>ClaudeSkydive.Revit.HoloApp</FullClassName>
+    <VendorId>ClaudeSkydive</VendorId>
+    <VendorDescription>Claude-Skydive: streams the active 3D view to the hologram (docs/holo.md)</VendorDescription>
+  </AddIn>
+</RevitAddIns>

@@ -9,7 +9,8 @@ namespace ClaudeSkydive.Mac;
 ///                  [--no-live] [--input auto|direct|access|real] [--no-access] [--hide-markers-in-screenshots]
 ///                  [--gestures]                     take webcam gestures from another device (prints the pairing code)
 ///                  [--gestures-relay wss://...]   ...and through the Cloudflare relay (saved in gestures.json)
-/// skydived --gestures-send host[:port] | wss://relay --code CODE  the webcam end: send this Mac's hand gestures to that machine
+/// skydived --gestures-send host[:port] | wss://relay --code CODE [--gaze]  the webcam end: send this Mac's hand gestures to that machine
+///                                                                   (--gaze: look and pinch with rokid-spatial's head tracking)
 /// skydived --gesture-code                           print this machine's pairing code
 /// One per user. Needs Accessibility, Screen Recording and Input Monitoring for its app (or the
 /// terminal it runs in): it asks on first start and says plainly which are missing.
@@ -27,9 +28,17 @@ internal static class Program
         catch (DllNotFoundException) { Console.Error.WriteLine("libskydive.dylib is missing next to skydived (build it with native/mac/build.sh)."); return 2; }
         if (Arg("--gestures-send", "") is { Length: > 0 } target)
             return GestureServer.Run(target, Arg("--code", ""), Arg("--name", Environment.MachineName), !args.Contains("--no-mirror"),
-                Arg("--relay-token", "") is { Length: > 0 } rt ? rt : null, args.Contains("--laser"));
+                Arg("--relay-token", "") is { Length: > 0 } rt ? rt : null, args.Contains("--laser"), GazePort());
         if (args.Contains("--gesture-code")) { Console.WriteLine(GestureSettings.LoadOrCreate().Code); return 0; }
         if (args.Contains("--version")) { Console.WriteLine($"claude-skydive for macOS, helper v{Sd.sd_version()}"); return 0; }
+
+        // --gaze turns on look and pinch (glasses app on this Mac); an optional number after it is the port.
+        int GazePort()
+        {
+            var i = Array.IndexOf(args, "--gaze");
+            if (i < 0) return 0;
+            return i + 1 < args.Length && int.TryParse(args[i + 1], out var p) && p is > 0 and < 65536 ? p : Gestures.GazeLink.DefaultGazePort;
+        }
 
         string Arg(string name, string fallback)
         {
