@@ -104,6 +104,24 @@ internal sealed class SimDesktop : IInputBackend, IDisposable
         }
     }
 
+    // ---- the same app driven through its accessibility layer (no pointer, no focus), for benchmarks
+
+    /// <summary>Press Edit (opens the dialog after the open delay).</summary>
+    public void InvokeEdit(App a) { if (!a.Open) Click(Center(a.Button)); }
+
+    /// <summary>Set the Width field directly, as an accessibility SetValue does.</summary>
+    public bool SetWidth(App a, string text)
+    {
+        lock (_gate) { if (!a.Open) return false; a.Value = text; }
+        _hub.Add(UiKinds.Value, $"value: Width = {text}", ui: new UiInfo("Width", "Edit", null, $"Type Properties {a.Index}", a.Field, text));
+        return true;
+    }
+
+    /// <summary>Press OK (closes the dialog after the close delay).</summary>
+    public bool InvokeOk(App a) { lock (_gate) if (!a.Open) return false; Click(Center(a.Ok)); return true; }
+
+    public bool IsOpen(App a) { lock (_gate) return a.Open; }
+
     public void Wheel(int cursor, PointPx at, int vertical, int horizontal) { }
     public void Key(ushort vk, bool down) { }
 

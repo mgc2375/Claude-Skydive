@@ -379,3 +379,11 @@ With it on:
 Requests stay under the free tier's limit of about 40 a minute. Which model does which job was
 measured, not guessed: see `docs/nvidia-models.md`. Re-measure on your own key with
 `tools/nvidia-probe`.
+
+## Speed
+
+`docs/benchmark.md` has the latest run of `tools/benchmark`: whole jobs timed end to end on the
+simulated desktop, and every part on its own (clicks, accessibility, eyes, image matching, Laya, the
+NVIDIA models). On 8 apps it measured 13x faster than one-action-per-turn computer use, with 3 brain
+turns instead of 40 and a twelfth of the image tokens. The brain's own turns are the one estimated
+number; everything else is measured.

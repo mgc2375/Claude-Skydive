@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- End-to-end and per-part timings: dotnet run -c Release (in tools/benchmark), optionally followed by
+       an output file and the nvidia flag. See docs/benchmark.md for what is measured and what is estimated. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RootNamespace>ClaudeSkydive.Benchmark</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\ClaudeSkydive.Core\ClaudeSkydive.Core.csproj" />
+    <ProjectReference Include="..\..\src\ClaudeSkydive.Decide\ClaudeSkydive.Decide.csproj" />
+    <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.24.4" />
+    <!-- The simulated desktop the tests use: the same apps, delays and events. -->
+    <Compile Include="..\..\tests\ClaudeSkydive.Tests\SimDesktop.cs" Link="SimDesktop.cs" />
+  </ItemGroup>
+</Project>
