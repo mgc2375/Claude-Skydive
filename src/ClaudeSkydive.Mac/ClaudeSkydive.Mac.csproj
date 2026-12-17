@@ -13,6 +13,7 @@
   <ItemGroup>
     <ProjectReference Include="..\ClaudeSkydive.Core\ClaudeSkydive.Core.csproj" />
     <ProjectReference Include="..\ClaudeSkydive.Host\ClaudeSkydive.Host.csproj" />
+    <ProjectReference Include="..\ClaudeSkydive.Gestures\ClaudeSkydive.Gestures.csproj" />
   </ItemGroup>
   <ItemGroup>
     <!-- ONNX Runtime's native build for macOS, with Core ML (Neural Engine / GPU) for the decision model. -->

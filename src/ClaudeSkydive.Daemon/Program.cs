@@ -9,6 +9,7 @@ namespace ClaudeSkydive.Daemon;
 ///              [--hands N] [--fps N] [--live-dir DIR] [--laya DIR] [--no-laya] [--no-live]
 ///              [--input auto|direct|concurrent|access|real]   how hands' clicks reach apps (default auto)
 ///              [--no-access]   do not use the apps' accessibility layer (UI Automation)
+///              [--gestures]    take webcam gestures from another device (pairing code: skydived --gesture-code)
 /// One per user session. Start it once; every agent's MCP server connects to it.
 /// </summary>
 internal static class Program
@@ -21,6 +22,14 @@ internal static class Program
             Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
             Application.EnableVisualStyles();
             Application.Run(new SelfTest.SelfTestApp(args[1]));
+            return 0;
+        }
+        if (args.Contains("--gesture-code"))
+        {
+            AttachConsole(-1);
+            var code = Host.GestureSettings.LoadOrCreate().Code;
+            Console.WriteLine(code);
+            MessageBox.Show($"Pairing code for webcam gestures: {code}\n\nOn the Mac with the camera:\n  skydived --gestures-send {Environment.MachineName} --code {code}", "claude-skydive");
             return 0;
         }
         if (args.Contains("--selftest"))
@@ -102,14 +111,29 @@ internal static class Program
             server.Live = pipeline.Services;
         }
         server.Start();
+        // Webcam gestures from another device (the Mac with the camera): only when asked for.
+        Host.GestureReceiver? gestures = null;
+        if (args.Contains("--gestures"))
+        {
+            try
+            {
+                var gs = Host.GestureSettings.LoadOrCreate();
+                gestures = new Host.GestureReceiver(arbiter, pipeline?.Hub, ScreenCapture.Monitors, gs);
+                gestures.Start();
+            }
+            catch (Exception ex) { Log.Error($"Gestures could not start: {ex.Message}"); }
+        }
 
         Application.Run(context);
+        gestures?.Dispose();
         pipeline?.Dispose();
         Log.Info("Exiting.");
         driver?.Dispose();
         TimeEndPeriod(1);
         return 0;
     }
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")] private static extern bool AttachConsole(int pid);
 
     [System.Runtime.InteropServices.DllImport("winmm.dll", EntryPoint = "timeBeginPeriod")]
     private static extern uint TimeBeginPeriod(uint ms);

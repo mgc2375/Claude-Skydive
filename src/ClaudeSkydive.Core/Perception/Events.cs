@@ -10,7 +10,7 @@ public sealed record UiInfo(string? Name, string? ControlType, string? Automatio
 public sealed record PerceptionEvent(long Seq, DateTime At, string Kind, string Text, IReadOnlyList<RectPx>? Regions = null,
     UiInfo? Ui = null, int? Cursor = null)
 {
-    public const string Screen = "screen", Reflex = "reflex", Action = "action", Human = "human", Note = "note", Digest = "digest";
+    public const string Screen = "screen", Reflex = "reflex", Action = "action", Human = "human", Note = "note", Digest = "digest", Pointing = "pointing";
 }
 
 /// <summary>A small downscaled frame of the whole virtual screen, kept in memory for change tracking and key frames.</summary>

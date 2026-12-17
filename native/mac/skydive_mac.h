@@ -80,6 +80,14 @@ SD_API void sd_overlay(const char *cursorsJson);
 SD_API void sd_run(void);
 SD_API void sd_stop(void);
 
+// ---- the camera (webcam gestures)
+/// 1 = allowed, 0 = not (asks the person once when request is set).
+SD_API int sd_camera_access(int request);
+/// Frames as BGRA, as they come (late frames are dropped). 0 = started.
+typedef void (*sd_frame_cb)(const uint8_t *bgra, int width, int height, int stride);
+SD_API int sd_camera_start(int width, int height, sd_frame_cb cb);
+SD_API void sd_camera_stop(void);
+
 // ---- self test
 SD_API void sd_test_window(void);
 SD_API char *sd_test_state(void);

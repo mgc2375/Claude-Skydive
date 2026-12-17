@@ -53,3 +53,8 @@ Rules for working in this repo.
   (`docs/nvidia-models.md`, `tools/nvidia-probe`): change them only with a new measurement.
 * macOS driver (`driver/mac`): `Shared/SkydiveHIDShared.h` mirrors `driver/Public.h` (same report, vendor, products):
   change them together. The daemon tells people's mice from ours by vendor id `0xF00D`: keep it unique to our devices.
+* Gestures (`src/ClaudeSkydive.Gestures`, receiver in `src/ClaudeSkydive.Host/GestureReceiver.cs`):
+  - Camera frames never leave the camera machine; only gesture events cross the link.
+  - The link stays authenticated and encrypted, and a wrong code, a tampered or a replayed frame must end the connection.
+  - Losing the hand must release any held button.
+  - Person-mode cursors (`Arbiter.AcquirePerson`) bypass the pauses a person causes; nothing else may.

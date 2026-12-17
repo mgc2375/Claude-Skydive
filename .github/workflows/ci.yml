@@ -15,6 +15,8 @@ jobs:
       # The Windows projects build (not run) here with EnableWindowsTargeting.
       - run: dotnet build ClaudeSkydive.sln -c Release
       - run: dotnet test tests/ClaudeSkydive.Tests -c Release --no-build
+      # Webcam gestures: recognizer, encrypted device link, receiver (the real-model test runs where HAND_MODELS is set).
+      - run: dotnet test tests/ClaudeSkydive.Gestures.Tests -c Release --no-build
       # The in-app context hook is native Windows code: check it compiles cleanly (MinGW, warnings as errors).
       - run: sudo apt-get install -y -q gcc-mingw-w64-x86-64 > /dev/null
       - run: x86_64-w64-mingw32-gcc -O2 -Wall -Wextra -Werror -Wno-cast-function-type -shared -o /tmp/mchook.dll native/mchook/mchook.c -luser32 -lpsapi

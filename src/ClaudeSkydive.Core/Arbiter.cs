@@ -105,6 +105,19 @@ public sealed class Arbiter : IDisposable
 
     // ------------------------------------------------------------------ cursors
 
+    /// <summary>
+    /// A cursor that is a person (gesture control): it is never held back by the pauses that a person's
+    /// own input causes (that would stop them stopping themselves), and its gestures go first.
+    /// </summary>
+    public CursorInfo AcquirePerson(string name, string? color = null)
+    {
+        var info = Acquire(name, color);
+        lock (_lock) _cursors[info.Id].Person = true;
+        return info;
+    }
+
+    public bool IsPerson(int cursor) { lock (_lock) return _cursors.TryGetValue(cursor, out var c) && c.Person; }
+
     public CursorInfo Acquire(string name, string? color = null)
     {
         CursorInfo info;
@@ -638,6 +651,9 @@ public sealed class Arbiter : IDisposable
         // Letting go of buttons is always allowed: it can only make things safer.
         var release = _queue.FirstOrDefault(w => w.ReleaseAll);
         if (release is not null) return release;
+        // A person's gestures go first, and are not held back by pauses (they are the person).
+        var person = _queue.FirstOrDefault(w => _cursors.TryGetValue(w.Cursor, out var pc) && pc.Person && (_grabHolder is null || _grabHolder == w.Cursor));
+        if (person is not null) return person;
         if (_pauseReason is not null || now < _humanUntil) return null;
         return _grabHolder is { } holder ? _queue.FirstOrDefault(w => w.Cursor == holder) : _queue.First?.Value;
     }
@@ -952,6 +968,7 @@ public sealed class Arbiter : IDisposable
         public PointPx Position { get; set; }
         public Buttons Held { get; set; }
         public int Queued { get; set; }
+        public bool Person { get; set; }
     }
 
     private sealed class WorkItem

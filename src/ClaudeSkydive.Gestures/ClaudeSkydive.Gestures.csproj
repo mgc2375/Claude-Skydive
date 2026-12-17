@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Webcam gesture control: hand tracking (MediaPipe's palm detector and hand landmark models on ONNX
+       Runtime, no Python), the gesture recognizer, and the encrypted device link that carries gestures
+       from the machine with the camera to the machine being controlled. The host picks ONNX Runtime's
+       native build, as for the decision model. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>ClaudeSkydive.Gestures</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\ClaudeSkydive.Core\ClaudeSkydive.Core.csproj" />
+    <PackageReference Include="Microsoft.ML.OnnxRuntime.Managed" Version="1.24.4" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="ClaudeSkydive.Gestures.Tests" />
+  </ItemGroup>
+</Project>

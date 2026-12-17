@@ -388,3 +388,12 @@ simulated desktop, and every part on its own (clicks, accessibility, eyes, image
 NVIDIA models). On 8 apps it measured 13x faster than one-action-per-turn computer use, with 3 brain
 turns instead of 40 and a twelfth of the image tokens. The brain's own turns are the one estimated
 number; everything else is measured.
+
+## Webcam gestures, across devices
+
+A webcam on one machine (your Mac) can control another (the office PC running Revit). Your knuckles
+move the pointer, a pinch clicks or drags, and two fingers scroll. An open palm pauses the agents and
+a fist stops them. Pointing at something and holding still shows Claude exactly what you mean.
+
+Hand tracking (MediaPipe's models on ONNX Runtime) runs on the camera machine. Only gestures cross
+the network, encrypted with a pairing code. See `docs/gestures.md`.

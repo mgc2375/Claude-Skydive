@@ -9,6 +9,7 @@
 #import <Vision/Vision.h>
 #import <ImageIO/ImageIO.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#import <AVFoundation/AVFoundation.h>
 #include <dlfcn.h>
 #include <IOKit/IOKitLib.h>
 #include <IOKit/hid/IOHIDManager.h>
@@ -1026,6 +1027,68 @@ SD_API void sd_stop(void) {
                                     windowNumber:0 context:nil subtype:0 data1:0 data2:0];
         [NSApp postEvent:e atStart:YES];
     });
+}
+
+// ============================================================== the camera
+
+@interface SDCamera : NSObject <AVCaptureVideoDataOutputSampleBufferDelegate>
+@property(nonatomic) sd_frame_cb cb;
+@end
+
+@implementation SDCamera
+- (void)captureOutput:(AVCaptureOutput *)output didOutputSampleBuffer:(CMSampleBufferRef)sample fromConnection:(AVCaptureConnection *)connection {
+    CVImageBufferRef px = CMSampleBufferGetImageBuffer(sample);
+    if (!px || !self.cb) return;
+    CVPixelBufferLockBaseAddress(px, kCVPixelBufferLock_ReadOnly);
+    self.cb((const uint8_t *)CVPixelBufferGetBaseAddress(px), (int)CVPixelBufferGetWidth(px), (int)CVPixelBufferGetHeight(px), (int)CVPixelBufferGetBytesPerRow(px));
+    CVPixelBufferUnlockBaseAddress(px, kCVPixelBufferLock_ReadOnly);
+}
+@end
+
+static AVCaptureSession *g_session;
+static SDCamera *g_camera;
+static dispatch_queue_t g_cameraQueue;
+
+SD_API int sd_camera_access(int request) {
+    AVAuthorizationStatus s = [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeVideo];
+    if (s == AVAuthorizationStatusAuthorized) return 1;
+    if (s != AVAuthorizationStatusNotDetermined || !request) return 0;
+    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+    __block BOOL granted = NO;
+    [AVCaptureDevice requestAccessForMediaType:AVMediaTypeVideo completionHandler:^(BOOL ok) { granted = ok; dispatch_semaphore_signal(sem); }];
+    dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 60 * NSEC_PER_SEC));
+    return granted ? 1 : 0;
+}
+
+SD_API int sd_camera_start(int width, int height, sd_frame_cb cb) {
+    clear_err();
+    if (!sd_camera_access(1)) { set_err(@"the camera is not allowed for this app (System Settings > Privacy & Security > Camera)"); return 1; }
+    AVCaptureDevice *device = [AVCaptureDevice defaultDeviceWithMediaType:AVMediaTypeVideo];
+    if (!device) { set_err(@"no camera found"); return 2; }
+    NSError *e = nil;
+    AVCaptureDeviceInput *input = [AVCaptureDeviceInput deviceInputWithDevice:device error:&e];
+    if (!input) { set_err(e.localizedDescription ?: @"the camera could not be opened"); return 3; }
+    g_session = [AVCaptureSession new];
+    g_session.sessionPreset = width <= 640 ? AVCaptureSessionPreset640x480 : AVCaptureSessionPreset1280x720;
+    if (![g_session canAddInput:input]) { set_err(@"the camera is in use"); return 4; }
+    [g_session addInput:input];
+    AVCaptureVideoDataOutput *out = [AVCaptureVideoDataOutput new];
+    out.videoSettings = @{ (__bridge NSString *)kCVPixelBufferPixelFormatTypeKey : @(kCVPixelFormatType_32BGRA) };
+    out.alwaysDiscardsLateVideoFrames = YES; // always the newest frame: no lag building up
+    g_camera = [SDCamera new];
+    g_camera.cb = cb;
+    g_cameraQueue = dispatch_queue_create("claude-skydive camera", DISPATCH_QUEUE_SERIAL);
+    [out setSampleBufferDelegate:g_camera queue:g_cameraQueue];
+    if (![g_session canAddOutput:out]) { set_err(@"the camera output could not be set up"); return 5; }
+    [g_session addOutput:out];
+    [g_session startRunning];
+    return 0;
+}
+
+SD_API void sd_camera_stop(void) {
+    [g_session stopRunning];
+    g_session = nil;
+    g_camera = nil;
 }
 
 // ============================================================== self test window
