@@ -120,6 +120,26 @@ public static class Pcm
         return Math.Sqrt(sum / s.Length);
     }
 
+    /// <summary>
+    /// The middle of the last pause (at least minMs below the quiet level) that ends between from and to, or -1.
+    /// Speech settled up to a real pause never has a word cut in two.
+    /// </summary>
+    public static int LastPause(ReadOnlySpan<short> s, int from, int to, int minMs = 350, double quiet = 250)
+    {
+        var win = Samples(50);
+        var need = Math.Max(1, minMs / 50);
+        from = Math.Clamp(from, 0, s.Length);
+        to = Math.Clamp(to, from, s.Length);
+        var run = 0;
+        for (var end = to - win; end >= from; end -= win)
+        {
+            if (Rms(s.Slice(end, win)) < quiet) { if (++run >= need) return end + run * win / 2; }
+            else if (run >= need) break;
+            else run = 0;
+        }
+        return run >= need ? from + run * win / 2 : -1;
+    }
+
     /// <summary>The quietest 100 ms between from and to (sample indexes): the place to split speech.</summary>
     public static int QuietestPoint(ReadOnlySpan<short> s, int from, int to)
     {

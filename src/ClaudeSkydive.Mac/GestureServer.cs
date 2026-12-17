@@ -88,11 +88,14 @@ internal static class GestureServer
         using var stop = new CancellationTokenSource();
         Console.CancelKeyPress += (_, e) => { e.Cancel = true; stop.Cancel(); };
         // Voice: hold the talk key on this Mac, and what you say is typed on the PC.
-        using var dictation = voice ? MacVoiceSetup.Start(async text =>
+        async Task Send(System.Text.Json.Nodes.JsonObject m)
         {
-            if (!await sender.SendMessageAsync(Host.VoiceMessages.Text(text), default).ConfigureAwait(false))
+            if (!await sender.SendMessageAsync(m, default).ConfigureAwait(false))
                 throw new InvalidOperationException($"the other machine cannot be reached ({sender.Status})");
-        }, "on the other machine") : null;
+        }
+        using var dictation = voice
+            ? MacVoiceSetup.Start(text => Send(Host.VoiceMessages.Text(text)), "on the other machine", text => Send(Host.VoiceMessages.ToClaude(text)))
+            : null;
         void Loop()
         {
             var frames = 0;

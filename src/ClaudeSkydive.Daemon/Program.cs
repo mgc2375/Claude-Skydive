@@ -137,7 +137,10 @@ internal static class Program
             {
                 var vo = ClaudeSkydive.Voice.VoiceOptions.Load();
                 typer = new Host.VoiceTyper(arbiter);
-                dictation = Host.VoiceHost.Create(vo, new Voice.WindowsMicrophone(), new Voice.WindowsCaption(ui), typer.Type, out var why);
+                // "Claude, ..." goes to the agents (with the live pipeline on); everything else is typed.
+                var ear = pipeline is null ? null : new Host.ClaudeEar(pipeline.Hub, () => arbiter.RealPointer);
+                dictation = Host.VoiceHost.Create(vo, new Voice.WindowsMicrophone(), new Voice.WindowsCaption(ui), typer.Type, out var why,
+                    ear is null ? null : text => ear.Hear(text));
                 if (dictation is null) Log.Error($"Voice is off: {why}.");
                 else
                 {

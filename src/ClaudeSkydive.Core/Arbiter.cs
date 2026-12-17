@@ -746,6 +746,9 @@ public sealed class Arbiter : IDisposable
         }
     }
 
+    /// <summary>Where the real pointer is now (the person's mouse, unless a hand is using it).</summary>
+    public PointPx RealPointer => _backend.GetPointer();
+
     // ------------------------------------------------------------------ primitives
 
     private void MoveVerified(CursorState c, PointPx to)

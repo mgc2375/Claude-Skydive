@@ -5,12 +5,13 @@ public sealed record UiInfo(string? Name, string? ControlType, string? Automatio
 
 /// <summary>
 /// One entry in the live event log. Kinds: screen (pixels changed), the UiKinds values, reflex (a reflex
-/// fired), action (a cursor acted), human (a person used the mouse or keyboard), note.
+/// fired), action (a cursor acted), human (a person used the mouse or keyboard), note, digest, pointing,
+/// said (the person spoke an instruction to Claude).
 /// </summary>
 public sealed record PerceptionEvent(long Seq, DateTime At, string Kind, string Text, IReadOnlyList<RectPx>? Regions = null,
     UiInfo? Ui = null, int? Cursor = null)
 {
-    public const string Screen = "screen", Reflex = "reflex", Action = "action", Human = "human", Note = "note", Digest = "digest", Pointing = "pointing";
+    public const string Screen = "screen", Reflex = "reflex", Action = "action", Human = "human", Note = "note", Digest = "digest", Pointing = "pointing", Said = "said";
 }
 
 /// <summary>A small downscaled frame of the whole virtual screen, kept in memory for change tracking and key frames.</summary>

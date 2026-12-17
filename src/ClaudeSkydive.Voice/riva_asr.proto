@@ -11,11 +11,14 @@ message RecognitionConfig {
   int32 sample_rate_hertz = 2;
   string language_code = 3;
   int32 max_alternatives = 4;
+  repeated SpeechContext speech_contexts = 6;
   int32 audio_channel_count = 7;
   bool enable_word_time_offsets = 8;
   bool enable_automatic_punctuation = 11;
   string model = 13;
 }
+// Words and names to favour ("Revit", a client's name): phrases with a boost (NVIDIA suggests about 4-20).
+message SpeechContext { repeated string phrases = 1; float boost = 4; }
 message RecognizeRequest { RecognitionConfig config = 1; bytes audio = 2; }
 message StreamingRecognitionConfig { RecognitionConfig config = 1; bool interim_results = 2; }
 message StreamingRecognizeRequest { StreamingRecognitionConfig streaming_config = 1; bytes audio_content = 2; }

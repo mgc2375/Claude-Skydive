@@ -36,6 +36,14 @@ public sealed class VoiceOptions
     public bool Commands { get; set; } = true;
     /// <summary>Add a space after the text, so the next dictation joins on.</summary>
     public bool TrailingSpace { get; set; } = true;
+    /// <summary>Start with "Claude, ..." and it goes to the agents as your instruction, instead of being typed.</summary>
+    public bool TalkToClaude { get; set; } = true;
+    /// <summary>Words and names to hear right (project names, people, "Revit", "FD30S"). Live favours them as it listens.</summary>
+    public List<string> Words { get; set; } = new();
+    /// <summary>How strongly live favours those words.</summary>
+    public float WordBoost { get; set; } = 20;
+    /// <summary>Fixes applied to what was heard, whole words, any case: {"rebit": "Revit"}. Both ways of hearing use them.</summary>
+    public Dictionary<string, string> Replace { get; set; } = new();
     /// <summary>Show the words in a caption while talking.</summary>
     public bool Caption { get; set; } = true;
 

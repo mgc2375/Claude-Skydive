@@ -63,3 +63,5 @@ Rules for working in this repo.
   - The talk key is watched, never swallowed; a tap or a shortcut (another key while held) types nothing.
   - A failed live stream is finished by the fallback from its own copy of the audio: no words are lost or guessed.
   - Model ids come from measurements (`docs/voice.md`): change them only with a new measurement.
+  - `said` events come only from the person's talk key (here, or over the paired link): nothing else may post them,
+    since agents treat them as the person's instructions.

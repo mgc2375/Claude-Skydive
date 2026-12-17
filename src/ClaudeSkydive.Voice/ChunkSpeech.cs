@@ -18,6 +18,8 @@ public sealed class ChunkSpeech : ISpeechEngine, IDisposable
     public string Name => "chunks";
     /// <summary>Pieces longer than this are settled at the quietest moment of their last few seconds.</summary>
     internal int PieceSeconds { get; set; } = 20;
+    /// <summary>Once a piece is this long, it is settled at the next real pause: the final text then only waits for the last bit.</summary>
+    internal int SettleAtPauseSeconds { get; set; } = 6;
     /// <summary>Requests kept back for final texts while updates are being sent.</summary>
     internal const int Reserve = 3;
 
@@ -122,6 +124,17 @@ public sealed class ChunkSpeech : ISpeechEngine, IDisposable
                 {
                     await Task.Delay(interval, _stop.Token).ConfigureAwait(false);
                     var (samples, end) = Snapshot();
+                    // A real pause after a good stretch: settle up to it now, so letting go only waits for what came after.
+                    var pause = samples.Length > Pcm.Samples(_e.SettleAtPauseSeconds * 1000)
+                        ? Pcm.LastPause(samples, Pcm.Samples(2000), samples.Length - Pcm.Samples(300), quiet: Dictation.SilenceRms)
+                        : -1;
+                    if (pause > 0 && _e._gate.TryTake())
+                    {
+                        var settled = await _e.PostAsync(samples.AsMemory(0, pause), _stop.Token).ConfigureAwait(false);
+                        lock (_all) { _settled.Add(settled); _pieceStart += pause; _latest = ""; _lastSentEnd = 0; }
+                        Show();
+                        continue;
+                    }
                     if (samples.Length > piece)
                     {
                         // Settle the piece at a pause; the rest starts the next one. This one must be sent.

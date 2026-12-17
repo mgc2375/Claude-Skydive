@@ -31,6 +31,7 @@ public sealed class Dictation : IDisposable
     private readonly IMicrophone _mic;
     private readonly ICaption? _caption;
     private readonly Func<string, Task> _type;
+    private readonly Func<string, Task>? _toClaude;
     private readonly VoiceOptions _o;
     private readonly Func<DateTime> _now;
     private readonly object _gate = new();
@@ -44,10 +45,16 @@ public sealed class Dictation : IDisposable
     /// <summary>The text of each dictation as it is typed (tests, the log).</summary>
     public event Action<string>? Typed;
 
-    public Dictation(ISpeechEngine engine, IMicrophone mic, ICaption? caption, Func<string, Task> type, VoiceOptions o, Func<DateTime>? now = null)
+    /// <param name="toClaude">Where "Claude, ..." instructions go (the agents); null = they are typed like anything else.</param>
+    public Dictation(ISpeechEngine engine, IMicrophone mic, ICaption? caption, Func<string, Task> type, VoiceOptions o, Func<DateTime>? now = null,
+        Func<string, Task>? toClaude = null)
     {
         _engine = engine; _mic = mic; _caption = o.Caption ? caption : null; _type = type; _o = o; _now = now ?? (() => DateTime.UtcNow);
+        _toClaude = o.TalkToClaude ? toClaude : null;
     }
+
+    /// <summary>Each instruction as it is given to Claude (tests, the log).</summary>
+    public event Action<string>? ToldClaude;
 
     public bool Active { get { lock (_gate) return _current is not null; } }
 
@@ -90,7 +97,7 @@ public sealed class Dictation : IDisposable
         try
         {
             var s = await _engine.StartAsync(u.Cancel.Token).ConfigureAwait(false);
-            s.Partial += text => { u.LastText = text; if (!u.Done) _caption?.Show(text, u.Released ? CaptionState.Finishing : CaptionState.Listening); };
+            s.Partial += raw => { var text = Spoken.Fix(raw, _o.Replace); u.LastText = text; if (!u.Done) _caption?.Show(text, u.Released ? CaptionState.Finishing : CaptionState.Listening); };
             short[] waiting;
             lock (u.Audio) { waiting = u.Audio.ToArray(); u.Session = s; }
             if (waiting.Length > 0) s.Push(waiting);
@@ -159,27 +166,38 @@ public sealed class Dictation : IDisposable
         var before = _typed;
         _typed = Task.Run(async () =>
         {
-            string t;
-            try { t = await text.ConfigureAwait(false); }
-            catch (Exception ex) { Said?.Invoke($"voice: {ex.Message}"); t = ""; }
+            Heard h;
+            try { h = await text.ConfigureAwait(false); }
+            catch (Exception ex) { Said?.Invoke($"voice: {ex.Message}"); h = default; }
             try { await before.ConfigureAwait(false); } catch { }
-            if (t.Length == 0) return;
             try
             {
+                if (h.Instruction is { } i)
+                {
+                    await _toClaude!(i).ConfigureAwait(false);
+                    ToldClaude?.Invoke(i);
+                    return;
+                }
+                var t = h.Typed ?? "";
+                if (t.Length == 0) return;
                 await _type(t).ConfigureAwait(false);
                 Typed?.Invoke(t);
             }
             catch (Exception ex)
             {
-                Said?.Invoke($"voice: could not type it: {ex.Message}");
-                _caption?.Show($"Could not type it: {ex.Message}", CaptionState.Error);
+                var what = h.Instruction is null ? "Could not type it" : "Could not give it to Claude";
+                Said?.Invoke($"voice: {what.ToLowerInvariant()}: {ex.Message}");
+                _caption?.Show($"{what}: {ex.Message}", CaptionState.Error);
                 await HideLater().ConfigureAwait(false);
             }
         });
         CloseMicLater();
     }
 
-    private async Task<string> Settle(Utterance u)
+    /// <summary>What a stretch of talking came to: text to type, or an instruction for Claude.</summary>
+    private readonly record struct Heard(string? Typed, string? Instruction);
+
+    private async Task<Heard> Settle(Utterance u)
     {
         try
         {
@@ -191,22 +209,29 @@ public sealed class Dictation : IDisposable
                 Said?.Invoke($"voice: {u.Error ?? "the speech service could not be reached"}");
                 _caption?.Show(u.Error ?? "The speech service could not be reached", CaptionState.Error);
                 await HideLater().ConfigureAwait(false);
-                return "";
+                return default;
             }
             if (IsSilence(u))
             {
                 Said?.Invoke("voice: the microphone heard only silence (is it muted, or is microphone access off for this app?)");
                 _caption?.Hide();
-                return "";
+                return default;
             }
             _caption?.Show(u.LastText, CaptionState.Finishing);
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-            var heard = await s.FinishAsync(timeout.Token).ConfigureAwait(false);
+            var heard = Spoken.Fix(await s.FinishAsync(timeout.Token).ConfigureAwait(false), _o.Replace);
             u.Done = true;
+            if (_toClaude is not null && Spoken.ForClaude(heard) is { } instruction)
+            {
+                Said?.Invoke($"voice: to Claude: {instruction}");
+                _caption?.Show($"To Claude: {instruction}", CaptionState.Finishing);
+                _ = HideLater();
+                return new Heard(null, instruction);
+            }
             var typed = Spoken.ToTyped(heard, _o.Commands, _o.TrailingSpace);
             Said?.Invoke(typed.Length == 0 ? "voice: nothing to type" : $"voice: typed {typed.Length} character(s) ({_engine.Name})");
             _caption?.Hide();
-            return typed;
+            return new Heard(typed, null);
         }
         catch (Exception ex) when (ex is SpeechException or OperationCanceledException)
         {
@@ -215,7 +240,7 @@ public sealed class Dictation : IDisposable
             Said?.Invoke($"voice: {why}");
             _caption?.Show(why, CaptionState.Error);
             await HideLater().ConfigureAwait(false);
-            return "";
+            return default;
         }
         finally { await DisposeLater(u).ConfigureAwait(false); }
     }

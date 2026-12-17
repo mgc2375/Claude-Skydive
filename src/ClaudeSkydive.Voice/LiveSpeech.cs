@@ -37,15 +37,23 @@ public sealed class LiveSpeech : ISpeechEngine, IDisposable
         return h;
     }
 
-    private RecognitionConfig Config() => new()
+    internal RecognitionConfig Config()
     {
-        Encoding = AudioEncoding.LinearPcm,
-        SampleRateHertz = Pcm.Rate,
-        LanguageCode = _o.Language,
-        MaxAlternatives = 1,
-        AudioChannelCount = 1,
-        EnableAutomaticPunctuation = true,
-    };
+        var c = new RecognitionConfig
+        {
+            Encoding = AudioEncoding.LinearPcm,
+            SampleRateHertz = Pcm.Rate,
+            LanguageCode = _o.Language,
+            MaxAlternatives = 1,
+            AudioChannelCount = 1,
+            EnableAutomaticPunctuation = true,
+        };
+        // Your words, and Claude's name when talking to Claude is on.
+        var words = _o.Words.Concat(_o.TalkToClaude ? new[] { "Claude" } : Array.Empty<string>())
+            .Select(w => w.Trim()).Where(w => w.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).Take(500).ToList();
+        if (words.Count > 0) c.SpeechContexts.Add(new SpeechContext { Phrases = { words }, Boost = _o.WordBoost });
+        return c;
+    }
 
     public async Task<ISpeechSession> StartAsync(CancellationToken ct)
     {

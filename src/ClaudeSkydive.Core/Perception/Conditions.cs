@@ -10,6 +10,7 @@ namespace ClaudeSkydive.Perception;
 [JsonDerivedType(typeof(SeenCondition), "seen")]
 [JsonDerivedType(typeof(ControlCondition), "control")]
 [JsonDerivedType(typeof(LooksCondition), "looks")]
+[JsonDerivedType(typeof(SaidCondition), "said")]
 public abstract class WatchCondition
 {
     [JsonIgnore] public abstract string Describe { get; }
@@ -58,6 +59,15 @@ public sealed class UiCondition : WatchCondition
 
     private static bool Has(string? text, string? wanted) =>
         wanted is null || (text ?? "").Contains(wanted, StringComparison.OrdinalIgnoreCase);
+}
+
+/// <summary>The person spoke an instruction to Claude ("Claude, ..." with the talk key held), optionally containing some words.</summary>
+public sealed class SaidCondition : WatchCondition
+{
+    public string? TextContains { get; set; }
+    public override string Describe => "the person said something to Claude" + (TextContains is null ? "" : $" containing '{TextContains}'");
+    public bool Matches(PerceptionEvent e) =>
+        e.Kind == PerceptionEvent.Said && (TextContains is null || e.Text.Contains(TextContains, StringComparison.OrdinalIgnoreCase));
 }
 
 public static class UiKinds

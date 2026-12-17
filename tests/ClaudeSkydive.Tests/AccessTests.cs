@@ -329,6 +329,14 @@ public class AccessTests
     }
 
     [Fact]
+    public void Said_conditions_travel_as_json()
+    {
+        var c = Json.Deserialize<WatchCondition>("""{"type":"said","text_contains":"doors"}""");
+        Assert.Equal("doors", Assert.IsType<SaidCondition>(c).TextContains);
+        Assert.Equal("the person said something to Claude containing 'doors'", c.Describe);
+    }
+
+    [Fact]
     public async Task A_whole_form_is_filled_at_once()
     {
         using var rig = new Rig();

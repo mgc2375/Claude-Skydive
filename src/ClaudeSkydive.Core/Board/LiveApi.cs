@@ -382,8 +382,8 @@ public static class LiveApi
         var changed = first ? Array.Empty<RectPx>() : live.Eyes.Changes.ChangedSince(since, monitor);
         var priority = all.Where(e => e.Ui?.Bounds is not null && e.Kind is UiKinds.WindowOpened or UiKinds.MenuOpened or UiKinds.Focus)
             .Select(e => e.Ui!.Bounds!.Value)
-            // Where the person pointed (webcam gestures) is always shown sharp.
-            .Concat(all.Where(e => e.Kind == PerceptionEvent.Pointing && e.Regions is { Count: > 0 }).SelectMany(e => e.Regions!))
+            // Where the person pointed (webcam gestures), or had the mouse when they spoke to Claude, is always shown sharp.
+            .Concat(all.Where(e => e.Kind is PerceptionEvent.Pointing or PerceptionEvent.Said && e.Regions is { Count: > 0 }).SelectMany(e => e.Regions!))
             .ToList();
         var plan = ClipPlanner.Plan(monitor, changed, priority, p.BudgetTokens);
         var format = p.Format?.ToLowerInvariant() == "png" ? "png" : "jpeg";

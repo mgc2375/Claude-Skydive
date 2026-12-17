@@ -77,17 +77,18 @@ internal static class MacTalkKey
 internal static class MacVoiceSetup
 {
     /// <summary>Dictation with the Mac's microphone, caption and talk key; null (with the reason logged) when it cannot start.</summary>
-    public static Dictation? Start(Func<string, Task> type, string where)
+    public static Dictation? Start(Func<string, Task> type, string where, Func<string, Task>? toClaude = null)
     {
         VoiceOptions o;
         try { o = VoiceOptions.Load(); }
         catch (Exception ex) { Host.Log.Error($"Voice: {ex.Message}"); return null; }
         var key = o.Key ?? Host.VoiceHost.DefaultKey;
-        var d = Host.VoiceHost.Create(o, new MacMicrophone(), new MacCaption(), type, out var why);
+        var d = Host.VoiceHost.Create(o, new MacMicrophone(), new MacCaption(), type, out var why, toClaude);
         if (d is null) { Host.Log.Error($"Voice is off: {why}."); return null; }
         if (!MacTalkKey.Watch(key, d, out why)) { Host.Log.Error($"Voice is off: the talk key cannot be watched: {why}."); d.Dispose(); return null; }
         if (Sd.sd_mic_access(1) == 0) Host.Log.Error("The microphone is not allowed for this app yet: System Settings > Privacy & Security > Microphone.");
         Host.Log.Info($"Voice: hold {key} and talk; let go and it is typed {where}. Mode {o.Mode} (NVIDIA: live nemotron-asr-streaming, fallback parakeet-ctc-1.1b).");
+        if (toClaude is not null && o.TalkToClaude) Host.Log.Info("Voice: start with \"Claude, ...\" and it goes to the agents as your instruction instead of being typed.");
         if (key is "fn" or "globe") Host.Log.Info("Voice: if the fn/globe key opens emoji or dictation, set System Settings > Keyboard > \"Press globe key to\" to \"Do Nothing\".");
         return d;
     }

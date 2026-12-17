@@ -219,6 +219,7 @@ public sealed class GestureReceiver : IDisposable
     private readonly GestureSink _sink;
     private readonly HoloBridge _holo;
     private readonly VoiceTyper _voice;
+    private readonly ClaudeEar? _ear;
     public GestureSettings Settings { get; }
 
     public GestureReceiver(Arbiter arbiter, PerceptionHub? eyes, Func<List<RectPx>> monitors, GestureSettings settings, ILaserOverlay? laser = null)
@@ -239,10 +240,17 @@ public sealed class GestureReceiver : IDisposable
         _holo.Said += m => { Log.Info($"Holo: {m}"); eyes?.Add(PerceptionEvent.Note, $"holo: {m}"); };
         // Voice: what you said on the other device, typed here.
         _voice = new VoiceTyper(arbiter);
+        _ear = eyes is null ? null : new ClaudeEar(eyes, () => { try { return arbiter.RealPointer; } catch { return null; } });
         async Task OnMessage(string device, System.Text.Json.Nodes.JsonNode m, GestureLink.Channel ch)
         {
             if (!VoiceMessages.IsVoice(m)) { await _holo.OnMac(device, m, ch).ConfigureAwait(false); return; }
             if (VoiceMessages.TextOf(m) is not { } text) return;
+            if (VoiceMessages.IsForClaude(m))
+            {
+                if (_ear is null) { Say($"an instruction from {device} was not given to Claude: the live pipeline is off here"); return; }
+                await _ear.Hear(text, device).ConfigureAwait(false);
+                return;
+            }
             try { await _voice.Type(text).ConfigureAwait(false); Say($"typed {text.Length} dictated character(s) from {device}"); }
             catch (GestureException ex) { Say($"dictation from {device} not typed: {ex.Message}"); }
         }

@@ -41,8 +41,30 @@ where this was built (its network does not carry gRPC); it has its own tests aga
 
 The free tier allows about 40 requests a minute for a key. Live uses one per dictation. The uploads use about two a
 second while you talk, so on long dictations the on-screen words update less often; the final text always has room
-(three requests are kept back for it). Talking longer than about 20 seconds is cut at a pause into pieces, each
-settled once.
+(three requests are kept back for it). Once you have talked for 6 seconds, each real pause (a third of a second or
+more) settles everything before it, so when you let go only the last bit is still to be heard; talking for 20 seconds
+without a pause is cut at its quietest moment.
+
+## Talking to Claude
+
+Start with **"Claude, ..."** and what you say goes to the agents as your instruction instead of being typed:
+"Claude, tag all the doors on this level", "Hey Claude, open the door schedule". The caption shows
+"To Claude: ...". The agents see it in their next look as a `said` event, with a sharp close-up of where your mouse
+was, so "this one" and "here" mean something. An agent with nothing to do can wait for you: a look with
+`until [{type: said}]` and a long timeout returns the moment you speak (or `text` to wait for particular words).
+
+It works across machines too: talk on the Mac, and the agents on the office PC hear it (the PC needs the live
+pipeline on, which it is unless started with `--no-live`). Anything not starting with Claude's name is typed as before.
+The models sometimes hear "Claude" as "clawed" or "cloud": those count ("cloud" only with a pause after it, since it
+starts ordinary sentences). Turn it off with `"talk_to_claude": false`.
+
+## Your words
+
+Names and terms the models do not know (people, projects, "FD30S"):
+
+- `words`: live favours these as it listens (and always "Claude").
+- `replace`: fixes for what still comes out wrong, as whole words in any case, used by both ways of hearing:
+  `{"rebit": "Revit", "fd 30 s": "FD30S"}`.
 
 ## What it types
 
@@ -76,6 +98,10 @@ Next to `daemon.json`. Everything is optional:
   "commands": true,
   "trailing_space": true,
   "caption": true,
+  "talk_to_claude": true,
+  "words": ["Revit", "FD30S"],
+  "word_boost": 20,
+  "replace": { "rebit": "Revit" },
   "live_function_id": "bb0837de-8c7b-481f-9ec8-ef5663e9c1fa",
   "chunk_function_id": "1598d209-5e27-4d3c-8079-4751568b1081"
 }

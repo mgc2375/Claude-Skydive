@@ -128,7 +128,8 @@ internal static class Program
         if (args.Contains("--voice"))
         {
             typer = new VoiceTyper(arbiter);
-            dictation = MacVoiceSetup.Start(typer.Type, "here");
+            var ear = pipeline is null ? null : new ClaudeEar(pipeline.Hub, () => arbiter.RealPointer);
+            dictation = MacVoiceSetup.Start(typer.Type, "here", ear is null ? null : text => ear.Hear(text));
         }
         Log.Info($"claude-skydive for macOS: {backend.VirtualScreen} ({Sd.Displays().Count} display(s)); accessibility {(ax ? "on" : "OFF")}, screen recording {(screen ? "on" : "OFF")}.");
 
@@ -151,11 +152,12 @@ internal static class Program
             : target.LastIndexOf(':') is var i and > 0 && int.TryParse(target[(i + 1)..], out var p) ? (target[..i], p) : (target, Gestures.GestureLink.DefaultPort);
         using var sender = new Gestures.GestureSender(host, port, code, device, relayToken);
         sender.Said += m => Console.WriteLine($"link: {m}");
-        using var dictation = MacVoiceSetup.Start(async text =>
+        async Task Send(System.Text.Json.Nodes.JsonObject m)
         {
-            if (!await sender.SendMessageAsync(VoiceMessages.Text(text), default).ConfigureAwait(false))
+            if (!await sender.SendMessageAsync(m, default).ConfigureAwait(false))
                 throw new InvalidOperationException($"the other machine cannot be reached ({sender.Status})");
-        }, $"on {target}");
+        }
+        using var dictation = MacVoiceSetup.Start(text => Send(VoiceMessages.Text(text)), $"on {target}", text => Send(VoiceMessages.ToClaude(text)));
         if (dictation is null) return 2;
         _ = sender.SendMessageAsync(new JsonObject { ["t"] = "hello" }, default); // connect now, not on the first word
         Console.CancelKeyPress += (_, e) => { e.Cancel = true; Sd.sd_stop(); };
