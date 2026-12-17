@@ -40,6 +40,11 @@ derived from the code's slow key, so it does not reveal the code.
    - **Deploy command:** `npx wrangler deploy` (the default)
 
    Every push to `main` redeploys it. Its address is `https://claude-skydive-relay.<your-subdomain>.workers.dev`.
+
+   **Or deploy from GitHub instead:** add the repository secrets `CLOUDFLARE_API_TOKEN` (use the
+   "Edit Cloudflare Workers" token template) and `CLOUDFLARE_ACCOUNT_ID`. The `relay-deploy` workflow
+   then deploys on every change to `relay/`, or on demand from Actions > relay-deploy > Run workflow,
+   and prints the `wss://` address to use.
    Optional: in the Worker's Settings > Variables and Secrets, add a secret `RELAY_TOKEN`; the relay
    then refuses connections without it.
 2. **On the office PC:** start `skydived --gestures --gestures-relay wss://claude-skydive-relay.<your-subdomain>.workers.dev`.
