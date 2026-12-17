@@ -126,6 +126,23 @@ internal static class MacSelfTest
         state = State();
         report(state["button"]!["presses"]!.GetValue<int>() == pressesBefore + 1, "real cursor click", "the button counted one press");
 
+        // 3b. The virtual mouse driver, when installed: hand 1's own mouse clicks the button.
+        var driver = MacDriverInput.TryOpen(2, out var driverWhy);
+        if (driver is null) report(true, "virtual mouse driver", $"not installed ({driverWhy}); the hands use synthetic events");
+        else
+        {
+            using (driver)
+            using (var arbiter = new Arbiter(driver))
+            {
+                var c = arbiter.Acquire("selftest").Id;
+                pressesBefore = state["button"]!["presses"]!.GetValue<int>();
+                arbiter.RunAsync(c, new ClickGesture { X = button.Cx, Y = button.Cy }).Wait();
+            }
+            Thread.Sleep(400);
+            state = State();
+            report(state["button"]!["presses"]!.GetValue<int>() == pressesBefore + 1, "virtual mouse driver", $"{driverWhy}; its click pressed the button");
+        }
+
         // 4. Local sight: text from Vision, the button found again by its picture.
         var reader = new MacScreenReader();
         var label = B(state, "label");

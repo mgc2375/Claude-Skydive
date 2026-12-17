@@ -5,7 +5,7 @@ using ClaudeSkydive.Mac.Native;
 namespace ClaudeSkydive.Mac;
 
 /// <summary>
-/// skydived (macOS) [--selftest] [--cursors N] [--hands N] [--fps N] [--live-dir DIR] [--laya DIR] [--no-laya]
+/// skydived (macOS) [--selftest] [--backend auto|driver|coregraphics] [--cursors N] [--hands N] [--fps N] [--live-dir DIR] [--laya DIR] [--no-laya]
 ///                  [--no-live] [--input auto|direct|access|real] [--no-access] [--hide-markers-in-screenshots]
 /// One per user. Needs Accessibility, Screen Recording and Input Monitoring for its app (or the
 /// terminal it runs in): it asks on first start and says plainly which are missing.
@@ -40,7 +40,17 @@ internal static class Program
         if (single is null) { Console.Error.WriteLine("claude-skydive is already running."); return 1; }
 
         var cursors = int.TryParse(Arg("--cursors", "8"), out var n) ? Math.Clamp(n, 1, 16) : 8;
-        var backend = new MacRealInput(cursors);
+        // A virtual mouse per cursor through the driver when it is installed; else synthetic events.
+        var backendChoice = Arg("--backend", "auto");
+        IInputBackend backend;
+        MacDriverInput? driver = null;
+        if (backendChoice is "auto" or "driver")
+        {
+            driver = MacDriverInput.TryOpen(cursors, out var why);
+            Log.Info(driver is null ? $"Driver backend unavailable: {why}" : $"Driver backend: {why}");
+            if (driver is null && backendChoice == "driver") { Console.Error.WriteLine($"The driver backend was asked for but is not available: {why}"); return 2; }
+        }
+        backend = driver is not null ? driver : new MacRealInput(cursors);
         using var arbiter = new Arbiter(backend);
         if (!args.Contains("--no-access")) arbiter.Access = new ClaudeSkydive.Access.AccessInput(new MacAccessibility());
         if (args.Contains("--hide-markers-in-screenshots")) Sd.sd_capture_exclude_self(1);
@@ -60,7 +70,9 @@ internal static class Program
             }
             else if (what == 3) arbiter.EmergencyStop("emergency stop from the keyboard (ctrl+option+shift+P resumes)");
         };
-        if (Sd.sd_tap(_tap, Sd.Marker) == 0) Log.Error($"Agents will not pause for a person, and the hotkeys are off: {Sd.LastError}.");
+        // With the driver, agents' mice are real devices: the HID watch tells them from a person's, by vendor id.
+        if (Sd.sd_tap(_tap, Sd.Marker, ignoreMouse: driver is null ? 0 : 1) == 0) Log.Error($"Agents will not pause for a person, and the hotkeys are off: {Sd.LastError}.");
+        if (driver is not null) Sd.sd_hid_watch(_tap, MacDriverInput.Vendor);
 
         using var server = new DaemonServer(arbiter, MacPlatform.Capture, Sd.Displays, Log.Info, Log.Error);
         var platform = new MacPlatform();
@@ -84,6 +96,7 @@ internal static class Program
         AppDomain.CurrentDomain.ProcessExit += (_, _) => Sd.sd_stop();
         Sd.sd_run(); // the main thread runs the app (markers) until stopped
         pipeline?.Dispose();
+        driver?.Dispose();
         Log.Info("Exiting.");
         return 0;
     }

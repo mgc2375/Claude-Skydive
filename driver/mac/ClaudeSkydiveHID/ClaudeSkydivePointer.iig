@@ -1,0 +1,20 @@
+#ifndef ClaudeSkydivePointer_h
+#define ClaudeSkydivePointer_h
+
+#include <Availability.h>
+#include <HIDDriverKit/IOUserHIDDevice.iig>
+
+/* One hand's virtual mouse: absolute X/Y, five buttons, wheel and horizontal wheel. */
+class ClaudeSkydivePointer : public IOUserHIDDevice
+{
+public:
+    virtual bool init() override;
+    virtual void free() override;
+    virtual bool handleStart(IOService * provider) override;
+    virtual OSDictionary * newDeviceDescription(void) override;
+    virtual OSData * newReportDescriptor(void) override;
+
+    kern_return_t Post(uint8_t buttons, uint16_t x, uint16_t y, int8_t wheel, int8_t hwheel) LOCALONLY;
+};
+
+#endif

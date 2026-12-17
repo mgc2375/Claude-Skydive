@@ -350,8 +350,9 @@ parts that touch the screen differ:
 
 Install from the CI artifact `claude-skydive-mac-arm64`: unpack it and run `./install-mac.sh`. Then
 start `skydived` and give it Accessibility, Screen Recording and Input Monitoring when macOS asks.
-`skydived --selftest` checks it all and says plainly what passed. The custom mouse driver is
-Windows only. On a Mac, hands are synthetic events, and DriverKit would need an Apple entitlement.
+`skydived --selftest` checks it all and says plainly what passed. The virtual mouse
+driver exists for both: `driver/` (Windows) and `driver/mac` (DriverKit, see `docs/mac-driver.md`
+for signing). Without it, Mac hands are CoreGraphics events.
 See `docs/mac-parallel.md` for how far same-window parallel clicks can go on a Mac, and why.
 
 ## The NVIDIA layer (optional, off by default)

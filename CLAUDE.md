@@ -51,3 +51,5 @@ Rules for working in this repo.
 * NVIDIA layer (`src/ClaudeSkydive.Core/Remote`): nothing is sent unless there is a key AND `share_screen` is true. Keep it
   that way. A failed remote answer is "not found" or "not yet", never a guess. Model defaults come from measurements
   (`docs/nvidia-models.md`, `tools/nvidia-probe`): change them only with a new measurement.
+* macOS driver (`driver/mac`): `Shared/SkydiveHIDShared.h` mirrors `driver/Public.h` (same report, vendor, products):
+  change them together. The daemon tells people's mice from ours by vendor id `0xF00D`: keep it unique to our devices.

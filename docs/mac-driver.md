@@ -1,0 +1,41 @@
+# The macOS virtual mouse driver
+
+The Windows driver (`driver/`) gives every hand its own HID mouse. `driver/mac` does the same on a
+Mac with DriverKit, and both speak the same contract (`driver/mac/Shared/SkydiveHIDShared.h`, which
+mirrors `driver/Public.h`).
+
+- **The driver:**
+  - `ClaudeSkydiveHIDRoot` starts with the system and serves the daemon's connection.
+  - `ClaudeSkydivePointer` is one virtual mouse per hand: absolute X/Y, five buttons and two wheels.
+    It uses the Windows driver's report descriptor byte for byte, vendor `0xF00D`, products
+    `0x0C00 + n`.
+- **The installer app:** `ClaudeSkydive Driver.app`. macOS only loads drivers that an app in
+  `/Applications` asks for.
+- **The daemon:**
+  - `skydived` uses the driver when it is installed (`--backend auto|driver|coregraphics`).
+  - It calibrates how macOS maps absolute pointers (whole desktop or main display) and corrects the
+    last point after rounding, the same way the Windows backend does.
+  - It tells a person's mouse from the hands' mice by vendor id, so touching your own mouse still
+    pauses agents.
+
+**What it changes:** each agent's input comes from its own real device. macOS and apps see real
+mice, and input passes where synthetic events are refused. Like on Windows, macOS still merges every
+mouse into one pointer, so the hands still take turns on it. Same-window parallel work goes through
+the accessibility layer (`docs/mac-parallel.md`).
+
+## Building and signing
+
+`driver/mac/build.sh` needs Xcode and XcodeGen (`brew install xcodegen`) and builds unsigned. CI
+does the same on every push, to check that it compiles.
+
+macOS loads a driver only when it is signed with Apple's DriverKit permissions:
+
+- **With a paid Apple developer team:** request the DriverKit entitlements in the developer portal.
+  They are listed in `driver/mac/ClaudeSkydiveHID/ClaudeSkydiveHID.entitlements`; the HID family
+  ones are offered for development, and distribution needs Apple's approval. Then build with
+  `TEAM=<team id> driver/mac/build.sh`. Running it with SIP on requires notarising.
+- **For development without signing:** turn System Integrity Protection off (Recovery, then
+  `csrutil disable`), run `systemextensionsctl developer on`, then `scripts/install-mac-driver.sh`.
+
+Without the driver, everything still works: hands use CoreGraphics events, and `skydived --selftest`
+says which one is in use.

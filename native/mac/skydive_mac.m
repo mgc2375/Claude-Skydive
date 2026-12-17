@@ -1,7 +1,7 @@
 // libskydive implementation. Built on macOS with:
 //   clang -fobjc-arc -dynamiclib -O2 -Wall -Wextra -Werror -Wno-unused-parameter
 //         -framework Cocoa -framework ApplicationServices -framework ScreenCaptureKit
-//         -framework Vision -framework ImageIO -framework UniformTypeIdentifiers
+//         -framework Vision -framework ImageIO -framework UniformTypeIdentifiers -framework IOKit
 //         -o libskydive.dylib skydive_mac.m
 #import <Cocoa/Cocoa.h>
 #import <ApplicationServices/ApplicationServices.h>
@@ -10,7 +10,10 @@
 #import <ImageIO/ImageIO.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #include <dlfcn.h>
+#include <IOKit/IOKitLib.h>
+#include <IOKit/hid/IOHIDManager.h>
 #include "skydive_mac.h"
+#include "../../driver/mac/Shared/SkydiveHIDShared.h"
 
 static __thread char g_err[512];
 static void set_err(NSString *s) { strlcpy(g_err, s.UTF8String ?: "error", sizeof g_err); }
@@ -813,6 +816,7 @@ SD_API int sd_watch_ui(sd_ui_cb cb) {
 static sd_tap_cb g_tapCb;
 static int64_t g_marker;
 static CFMachPortRef g_tap;
+static int g_tapIgnoreMouse;
 
 static CGEventRef on_tap(CGEventTapProxy proxy, CGEventType type, CGEventRef e, void *ctx) {
     if (type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput) {
@@ -829,13 +833,15 @@ static CGEventRef on_tap(CGEventTapProxy proxy, CGEventType type, CGEventRef e, 
             if (key == 7 /* X */) { g_tapCb(3); return e; }
         }
     }
+    if (g_tapIgnoreMouse && type != kCGEventKeyDown) return e; // the HID watch tells people from our mice
     g_tapCb(1);
     return e;
 }
 
-SD_API int sd_tap(sd_tap_cb cb, int64_t marker) {
+SD_API int sd_tap(sd_tap_cb cb, int64_t marker, int ignoreMouse) {
     g_tapCb = cb;
     g_marker = marker;
+    g_tapIgnoreMouse = ignoreMouse;
     CGEventMask mask = CGEventMaskBit(kCGEventLeftMouseDown) | CGEventMaskBit(kCGEventRightMouseDown) | CGEventMaskBit(kCGEventOtherMouseDown) |
                        CGEventMaskBit(kCGEventMouseMoved) | CGEventMaskBit(kCGEventLeftMouseDragged) | CGEventMaskBit(kCGEventScrollWheel) |
                        CGEventMaskBit(kCGEventKeyDown);
@@ -849,6 +855,78 @@ SD_API int sd_tap(sd_tap_cb cb, int64_t marker) {
         CFRunLoopRun();
     }];
     t.name = @"claude-skydive event tap";
+    [t start];
+    return 1;
+}
+
+// ============================================================== the virtual mouse driver
+
+static io_connect_t g_drv = IO_OBJECT_NULL;
+
+SD_API int sd_drv_open(int count, uint32_t *info) {
+    clear_err();
+    if (g_drv == IO_OBJECT_NULL) {
+        io_service_t service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceNameMatching(SKYDIVE_HID_SERVICE));
+        if (service == IO_OBJECT_NULL) { set_err(@"the Claude Skydive driver is not installed or not running (scripts/install-mac-driver.sh)"); return 1; }
+        kern_return_t r = IOServiceOpen(service, mach_task_self(), 0, &g_drv);
+        IOObjectRelease(service);
+        if (r != KERN_SUCCESS) { set_err([NSString stringWithFormat:@"the driver refused the connection (0x%x)", r]); g_drv = IO_OBJECT_NULL; return 2; }
+    }
+    uint64_t want = (uint64_t)count;
+    kern_return_t r = IOConnectCallScalarMethod(g_drv, kSkydiveHIDCreate, &want, 1, NULL, NULL);
+    if (r != KERN_SUCCESS) { set_err([NSString stringWithFormat:@"the driver could not make the virtual mice (0x%x)", r]); return 3; }
+    uint64_t out[4] = { 0 };
+    uint32_t n = 4;
+    r = IOConnectCallScalarMethod(g_drv, kSkydiveHIDInfo, NULL, 0, out, &n);
+    if (r != KERN_SUCCESS) { set_err([NSString stringWithFormat:@"the driver did not say what it has (0x%x)", r]); return 4; }
+    if (info) for (int i = 0; i < 4; i++) info[i] = (uint32_t)out[i];
+    return 0;
+}
+
+SD_API int sd_drv_report(uint32_t cursor, uint16_t x, uint16_t y, uint8_t buttons, int8_t wheel, int8_t hwheel) {
+    if (g_drv == IO_OBJECT_NULL) { set_err(@"the driver is not open"); return 1; }
+    skydive_hid_report rep = { cursor, x, y, buttons, wheel, hwheel, 0 };
+    kern_return_t r = IOConnectCallStructMethod(g_drv, kSkydiveHIDReport, &rep, sizeof rep, NULL, NULL);
+    if (r != KERN_SUCCESS) { set_err([NSString stringWithFormat:@"the driver refused a report (0x%x)", r]); return 2; }
+    return 0;
+}
+
+SD_API void sd_drv_close(void) {
+    if (g_drv != IO_OBJECT_NULL) { IOServiceClose(g_drv); g_drv = IO_OBJECT_NULL; }
+}
+
+SD_API void sd_warp(double x, double y) {
+    CGWarpMouseCursorPosition(CGPointMake(x, y));
+    CGAssociateMouseAndMouseCursorPosition(true);
+}
+
+static sd_tap_cb g_hidCb;
+static int g_ourVendor;
+
+static void on_hid(void *ctx, IOReturn result, void *sender, IOHIDValueRef value) {
+    IOHIDDeviceRef device = IOHIDElementGetDevice(IOHIDValueGetElement(value));
+    CFTypeRef vendor = device ? IOHIDDeviceGetProperty(device, CFSTR(kIOHIDVendorIDKey)) : NULL;
+    int v = 0;
+    if (vendor && CFGetTypeID(vendor) == CFNumberGetTypeID()) CFNumberGetValue((CFNumberRef)vendor, kCFNumberIntType, &v);
+    if (v == g_ourVendor) return; // one of our hands
+    if (g_hidCb) g_hidCb(1);
+}
+
+SD_API int sd_hid_watch(sd_tap_cb cb, int ourVendor) {
+    g_hidCb = cb;
+    g_ourVendor = ourVendor;
+    NSThread *t = [[NSThread alloc] initWithBlock:^{
+        IOHIDManagerRef m = IOHIDManagerCreate(kCFAllocatorDefault, kIOHIDOptionsTypeNone);
+        NSArray *match = @[ @{ @kIOHIDDeviceUsagePageKey : @(kHIDPage_GenericDesktop), @kIOHIDDeviceUsageKey : @(kHIDUsage_GD_Mouse) },
+                            @{ @kIOHIDDeviceUsagePageKey : @(kHIDPage_GenericDesktop), @kIOHIDDeviceUsageKey : @(kHIDUsage_GD_Pointer) },
+                            @{ @kIOHIDDeviceUsagePageKey : @(kHIDPage_Digitizer) } ];
+        IOHIDManagerSetDeviceMatchingMultiple(m, (__bridge CFArrayRef)match);
+        IOHIDManagerRegisterInputValueCallback(m, on_hid, NULL);
+        IOHIDManagerScheduleWithRunLoop(m, CFRunLoopGetCurrent(), kCFRunLoopDefaultMode);
+        if (IOHIDManagerOpen(m, kIOHIDOptionsTypeNone) != kIOReturnSuccess) return;
+        CFRunLoopRun();
+    }];
+    t.name = @"claude-skydive real mice";
     [t start];
     return 1;
 }

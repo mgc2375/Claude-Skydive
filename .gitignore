@@ -15,3 +15,5 @@ native/**/*.obj
 native/**/*.lib
 native/**/*.exp
 native/mac/*.dylib
+driver/mac/build/
+driver/mac/*.xcodeproj/

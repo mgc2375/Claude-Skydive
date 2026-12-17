@@ -1,0 +1,43 @@
+# XcodeGen spec for the macOS driver: `xcodegen` here makes ClaudeSkydiveDriver.xcodeproj.
+# The driver (a DriverKit extension) is embedded in the installer app, as macOS requires.
+name: ClaudeSkydiveDriver
+options:
+  bundleIdPrefix: com.claudeskydive
+  deploymentTarget:
+    macOS: "13.0"
+settings:
+  base:
+    DEVELOPMENT_TEAM: ""
+    CODE_SIGN_STYLE: Automatic
+targets:
+  ClaudeSkydiveHID:
+    type: driver-extension
+    platform: macOS
+    sources:
+      - ClaudeSkydiveHID
+      - path: Shared
+        buildPhase: none
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.claudeskydive.driver.hid
+        PRODUCT_NAME: com.claudeskydive.driver.hid
+        INFOPLIST_FILE: ClaudeSkydiveHID/Info.plist
+        CODE_SIGN_ENTITLEMENTS: ClaudeSkydiveHID/ClaudeSkydiveHID.entitlements
+        DRIVERKIT_DEPLOYMENT_TARGET: "22.0"
+        SDKROOT: driverkit
+        OTHER_LDFLAGS: "-framework HIDDriverKit"
+  ClaudeSkydiveDriver:
+    type: application
+    platform: macOS
+    sources:
+      - Installer
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.claudeskydive.driver
+        PRODUCT_NAME: ClaudeSkydive Driver
+        INFOPLIST_FILE: Installer/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Installer/Installer.entitlements
+    dependencies:
+      - target: ClaudeSkydiveHID
+        embed: true
+      - sdk: SystemExtensions.framework

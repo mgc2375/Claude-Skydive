@@ -59,7 +59,19 @@ typedef void (*sd_ui_cb)(int kind, const char *json);
 SD_API int sd_watch_ui(sd_ui_cb cb);
 /// what: 1 a person used the mouse or keyboard, 2 pause hotkey (ctrl+opt+shift+P), 3 stop hotkey (ctrl+opt+shift+X).
 typedef void (*sd_tap_cb)(int what);
-SD_API int sd_tap(sd_tap_cb cb, int64_t marker);
+/// ignoreMouse: mouse events are not reported as a person (sd_hid_watch does that, telling our virtual mice apart).
+SD_API int sd_tap(sd_tap_cb cb, int64_t marker, int ignoreMouse);
+
+// ---- the virtual mouse driver (driver/mac): one HID mouse per cursor
+/// Connect and make sure `count` mice exist; fills version, count, vendor, product base. 0 = ok.
+SD_API int sd_drv_open(int count, uint32_t *info);
+/// One report (driver/mac/Shared/SkydiveHIDShared.h). 0 = ok.
+SD_API int sd_drv_report(uint32_t cursor, uint16_t x, uint16_t y, uint8_t buttons, int8_t wheel, int8_t hwheel);
+SD_API void sd_drv_close(void);
+/// Put the real cursor exactly here (no event): the last pixel after an absolute report's rounding.
+SD_API void sd_warp(double x, double y);
+/// A person moved or clicked a real mouse (any pointing device that is not ours): cb(1).
+SD_API int sd_hid_watch(sd_tap_cb cb, int ourVendor);
 
 // ---- the app itself
 /// Cursor markers: JSON [{"id","name","color","x","y","acting"}].

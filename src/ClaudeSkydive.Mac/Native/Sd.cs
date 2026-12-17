@@ -40,7 +40,21 @@ internal static unsafe class Sd
     [DllImport(Lib)] private static extern IntPtr sd_ax_do([MarshalAs(UnmanagedType.LPUTF8Str)] string id, [MarshalAs(UnmanagedType.LPUTF8Str)] string action, [MarshalAs(UnmanagedType.LPUTF8Str)] string? value);
 
     [DllImport(Lib)] public static extern int sd_watch_ui(UiCallback cb);
-    [DllImport(Lib)] public static extern int sd_tap(TapCallback cb, long marker);
+    [DllImport(Lib)] public static extern int sd_tap(TapCallback cb, long marker, int ignoreMouse);
+    [DllImport(Lib)] private static extern int sd_drv_open(int count, uint* info);
+    [DllImport(Lib)] public static extern int sd_drv_report(uint cursor, ushort x, ushort y, byte buttons, sbyte wheel, sbyte hwheel);
+    [DllImport(Lib)] public static extern void sd_drv_close();
+    [DllImport(Lib)] public static extern void sd_warp(double x, double y);
+    [DllImport(Lib)] public static extern int sd_hid_watch(TapCallback cb, int ourVendor);
+
+    /// <summary>Connect to the virtual mouse driver: (version, mice, vendor, product base), or null with the reason.</summary>
+    public static (uint Version, uint Count, uint Vendor, uint ProductBase)? DriverOpen(int count, out string why)
+    {
+        var info = stackalloc uint[4];
+        if (sd_drv_open(count, info) != 0) { why = LastError; return null; }
+        why = "";
+        return (info[0], info[1], info[2], info[3]);
+    }
     [DllImport(Lib)] public static extern void sd_overlay([MarshalAs(UnmanagedType.LPUTF8Str)] string cursorsJson);
     [DllImport(Lib)] public static extern void sd_run();
     [DllImport(Lib)] public static extern void sd_stop();

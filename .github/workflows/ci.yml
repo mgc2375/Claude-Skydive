@@ -74,6 +74,9 @@ jobs:
             10.0.x
       # The native helper: ScreenCaptureKit, Vision, AX, events, markers. Warnings are errors.
       - run: native/mac/build.sh
+      # The virtual mouse driver (DriverKit) and its installer app, unsigned: it must compile.
+      - run: brew install xcodegen
+      - run: driver/mac/build.sh
       - run: dotnet build ClaudeSkydive.sln -c Release
       # The platform-neutral core is tested on macOS too.
       - run: dotnet test tests/ClaudeSkydive.Tests -c Release --no-build
@@ -86,6 +89,8 @@ jobs:
             dotnet publish src/ClaudeSkydive.Mcp -c Release -r $rid --self-contained -p:PublishSingleFile=true -o $out
           done
           cp native/mac/libskydive.dylib $out/
+          cp -R "driver/mac/build/Build/Products/Release/ClaudeSkydive Driver.app" $out/
+          cp scripts/install-mac-driver.sh $out/
           cp scripts/install-mac.sh README.md $out/
           rm -f $out/*.pdb
           # The daemon starts and loads its helper (no permissions are needed for this).
