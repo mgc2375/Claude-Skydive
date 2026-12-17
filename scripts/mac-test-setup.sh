@@ -3,7 +3,22 @@
 # Run from the unpacked package folder (the CI artifact claude-skydive-mac-arm64), or from the repo.
 # What it cannot do for you: turn System Integrity Protection off (macOS allows that only from Recovery).
 # Turn SIP back on when you are done testing: see the end of this script's output.
+#
+# Optional: CERT="<name of your Code Signing certificate>" ./mac-test-setup.sh
+#   Make one in Keychain Access > Certificate Assistant > Create a Certificate (Identity Type: Leaf,
+#   Certificate Type: Code Signing). Signing with it keeps one identity across rebuilds, so macOS
+#   remembers the Accessibility / Screen Recording / Input Monitoring permissions you grant. It does not
+#   replace Apple's DriverKit signing: SIP still has to be off for the driver.
 set -e
+SIGNER="${CERT:--}"
+sign() { # sign <path> [entitlements]: with the certificate (or ad hoc), then check it
+  if [ -n "$2" ]; then codesign --force --sign "$SIGNER" --entitlements "$2" "$1"; else codesign --force --sign "$SIGNER" "$1"; fi
+  codesign -v "$1" && echo "  signed: $1"
+}
+if [ "$SIGNER" != "-" ] && ! security find-identity -v -p codesigning | grep -q "$SIGNER"; then
+  echo "No code-signing certificate named '$SIGNER' in your keychain (security find-identity -v -p codesigning)."
+  exit 1
+fi
 HERE="$(cd "$(dirname "$0")" && pwd)"
 say() { printf '\n== %s\n' "$1"; }
 
@@ -48,10 +63,10 @@ cat > "$ENT_DIR/app.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict><key>com.apple.developer.system-extension.install</key><true/></dict></plist>
 PLIST
-echo "Signing it for this Mac only (ad hoc)..."
+if [ "$SIGNER" = "-" ]; then echo "Signing it for this Mac only (ad hoc; set CERT=... to use your certificate)..."; else echo "Signing it with '$SIGNER'..."; fi
 xattr -dr com.apple.quarantine "$APP" 2>/dev/null || true
-codesign --force --sign - --entitlements "$ENT_DIR/dext.plist" "$DEXT"
-codesign --force --sign - --entitlements "$ENT_DIR/app.plist" "$APP"
+sign "$DEXT" "$ENT_DIR/dext.plist"
+sign "$APP" "$ENT_DIR/app.plist"
 sudo rm -rf "/Applications/ClaudeSkydive Driver.app"
 sudo cp -R "$APP" /Applications/
 
@@ -73,6 +88,11 @@ say "5. Install and check the daemon"
 if [ -x "$HERE/install-mac.sh" ]; then "$HERE/install-mac.sh"; fi
 DAEMON="$HOME/Applications/claude-skydive/skydived"
 [ -x "$DAEMON" ] || DAEMON="$HERE/skydived"
+# The same identity on the daemon and its helper: macOS keeps the permissions you grant across updates.
+if [ -x "$DAEMON" ]; then
+  DIR="$(dirname "$DAEMON")"
+  for f in "$DIR/libskydive.dylib" "$DIR/claude-skydive-mcp" "$DAEMON"; do [ -e "$f" ] && sign "$f"; done
+fi
 if [ -x "$DAEMON" ]; then
   echo "Running the self test (leave the mouse alone for ~20 s; allow Accessibility / Screen Recording if asked)..."
   "$DAEMON" --selftest || true

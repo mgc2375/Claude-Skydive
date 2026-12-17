@@ -38,6 +38,10 @@ macOS loads a driver only when it is signed with Apple's DriverKit permissions:
   SIP and says how to turn it off from Recovery, which is the one step it cannot do. Then it turns
   on developer mode, signs the driver ad hoc for that Mac, installs and loads it, installs the
   daemon and runs the self test. At the end it prints how to put everything back.
+  With `CERT="<your certificate>"` it signs everything with a self-signed Code Signing certificate
+  from Keychain Access (Certificate Assistant: Identity Type Leaf, Certificate Type Code Signing)
+  instead of ad hoc, and checks each signature with `codesign -v`. That keeps one identity across
+  rebuilds, so macOS remembers the permissions you grant. SIP still has to be off for the driver.
 
 Without the driver, everything still works: hands use CoreGraphics events, and `skydived --selftest`
 says which one is in use.
