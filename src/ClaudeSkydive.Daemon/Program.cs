@@ -12,6 +12,7 @@ namespace ClaudeSkydive.Daemon;
 ///              [--gestures]    take webcam gestures from another device (pairing code: skydived --gesture-code)
 ///              [--gestures-relay wss://...]   ...also through the Cloudflare relay (saved in gestures.json)
 ///              [--voice]       hold the talk key (right ctrl), talk, let go: typed where you are (NVIDIA speech, voice.json)
+/// skydived --voice-check  record a few seconds and see which way of reaching NVIDIA's speech works here
 /// One per user session. Start it once; every agent's MCP server connects to it.
 /// </summary>
 internal static class Program
@@ -33,6 +34,14 @@ internal static class Program
             Console.WriteLine(code);
             MessageBox.Show($"Pairing code for webcam gestures: {code}\n\nOn the Mac with the camera:\n  skydived --gestures-send {Environment.MachineName} --code {code}", "claude-skydive");
             return 0;
+        }
+        if (args.Contains("--voice-check"))
+        {
+            AttachConsole(-1);
+            var lines = new List<string>();
+            var code = Host.VoiceCheck.RunAsync(new Voice.WindowsMicrophone(), l => { Console.WriteLine(l); lines.Add(l); }).GetAwaiter().GetResult();
+            MessageBox.Show(string.Join("\n", lines), "claude-skydive voice check");
+            return code;
         }
         if (args.Contains("--selftest"))
         {
@@ -131,6 +140,9 @@ internal static class Program
         Host.VoiceTyper? typer = null;
         ClaudeSkydive.Voice.Dictation? dictation = null;
         Voice.WindowsTalkKey? talkKey = null;
+        // The caption also carries Claude's short messages to you (tell_user), voice on or not.
+        var caption = new Voice.WindowsCaption(ui);
+        if (pipeline is not null) pipeline.Services.Tell = new Host.CaptionTeller(caption, () => dictation?.Active == true).Tell;
         if (args.Contains("--voice"))
         {
             try
@@ -139,7 +151,7 @@ internal static class Program
                 typer = new Host.VoiceTyper(arbiter);
                 // "Claude, ..." goes to the agents (with the live pipeline on); everything else is typed.
                 var ear = pipeline is null ? null : new Host.ClaudeEar(pipeline.Hub, () => arbiter.RealPointer);
-                dictation = Host.VoiceHost.Create(vo, new Voice.WindowsMicrophone(), new Voice.WindowsCaption(ui), typer.Type, out var why,
+                dictation = Host.VoiceHost.Create(vo, new Voice.WindowsMicrophone(), caption, typer.Type, out var why,
                     ear is null ? null : text => ear.Hear(text));
                 if (dictation is null) Log.Error($"Voice is off: {why}.");
                 else

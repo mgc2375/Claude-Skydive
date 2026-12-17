@@ -408,4 +408,6 @@ Wispr Flow. A small caption shows the words while you talk. NVIDIA's free hosted
 with your NVIDIA key: live streaming (nemotron-asr-streaming) when your network allows it, and short uploads every
 half second (parakeet-ctc-1.1b) when it does not. "New line", "new paragraph" and "scratch that" work. Start with
 "Claude, ..." and it goes to the agents as an instruction instead ("Claude, tag these doors" - with a close-up of where
-your mouse is). You can also talk on the Mac and have it typed, or heard, on the office PC. See `docs/voice.md`.
+your mouse is), and Claude can answer in the caption. Tap the key twice for hands-free. `skydived --voice-check` shows
+which way of reaching NVIDIA works on a machine. You can also talk on the Mac and have it typed, or heard, on the office
+PC. See `docs/voice.md`.

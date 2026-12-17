@@ -38,7 +38,7 @@ internal sealed unsafe class MacMicrophone : IMicrophone
 /// <summary>The caption at the bottom of the main screen.</summary>
 internal sealed class MacCaption : ICaption
 {
-    public void Show(string text, CaptionState state) => Sd.sd_caption(text, state switch { CaptionState.Listening => 0, CaptionState.Finishing => 1, _ => 2 });
+    public void Show(string text, CaptionState state) => Sd.sd_caption(text, state switch { CaptionState.Listening => 0, CaptionState.Finishing => 1, CaptionState.Claude => 3, _ => 2 });
     public void Hide() => Sd.sd_caption(null, 0);
 }
 

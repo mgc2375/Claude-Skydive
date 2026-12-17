@@ -9,7 +9,7 @@ public interface IMicrophone : IDisposable
     bool Running { get; }
 }
 
-public enum CaptionState { Listening, Finishing, Error }
+public enum CaptionState { Listening, Finishing, Error, Claude }
 
 /// <summary>The small caption that shows the words while you talk.</summary>
 public interface ICaption
@@ -62,11 +62,20 @@ public sealed class Dictation : IDisposable
     public void KeyDown()
     {
         Utterance u;
+        Utterance? finish = null;
+        lock (_gate)
+        {
+            // Hands-free: a tap while it listens ends it (and the tap's own key-up is not a tap).
+            if (_current is { HandsFree: true } free) { finish = free; _current = null; _ignoreNextUp = true; }
+        }
+        if (finish is not null) { Finish(finish); return; }
         lock (_gate)
         {
             if (_current is not null) return; // key repeat
             _micTimer?.Dispose(); _micTimer = null;
             u = new Utterance(_now());
+            // Two taps: listen without holding the key, until the next tap.
+            if (_now() - _lastTap < DoubleTap) { u.HandsFree = true; _lastTap = DateTime.MinValue; }
             // The moment before the press: the first syllable often comes with it.
             if (_preRollFill > 0)
             {
@@ -88,9 +97,27 @@ public sealed class Dictation : IDisposable
                 return;
             }
         }
-        _caption?.Show("", CaptionState.Listening);
+        _caption?.Show(u.HandsFree ? "Listening, hands-free (tap the key to stop)" : "", CaptionState.Listening);
         u.Started = Task.Run(() => StartSession(u));
+        if (u.HandsFree)
+        {
+            Said?.Invoke("voice: hands-free: tap the key to stop");
+            // Never listen for ever: a forgotten hands-free stretch ends by itself.
+            _ = Task.Delay(MaxHandsFree, u.Cancel.Token).ContinueWith(t =>
+            {
+                if (t.IsCanceled) return;
+                bool mine;
+                lock (_gate) { mine = ReferenceEquals(_current, u); if (mine) _current = null; }
+                if (mine) { Said?.Invoke($"voice: hands-free stopped after {MaxHandsFree.TotalMinutes:0} minutes"); Finish(u); }
+            }, TaskScheduler.Default);
+        }
     }
+
+    /// <summary>Two presses this close together start hands-free listening.</summary>
+    public static readonly TimeSpan DoubleTap = TimeSpan.FromMilliseconds(400);
+    public static readonly TimeSpan MaxHandsFree = TimeSpan.FromMinutes(5);
+    private DateTime _lastTap = DateTime.MinValue;
+    private bool _ignoreNextUp;
 
     private async Task StartSession(Utterance u)
     {
@@ -150,10 +177,16 @@ public sealed class Dictation : IDisposable
     public void KeyUp()
     {
         Utterance? u;
-        lock (_gate) { u = _current; _current = null; }
+        lock (_gate)
+        {
+            if (_ignoreNextUp) { _ignoreNextUp = false; return; }
+            if (_current is { HandsFree: true }) return; // hands-free: keep listening
+            u = _current; _current = null;
+        }
         if (u is null) return;
         if (_now() - u.Down < TimeSpan.FromMilliseconds(_o.MinHoldMs))
         {
+            lock (_gate) _lastTap = _now();
             u.Done = true;
             u.Cancel.Cancel();
             _ = DisposeLater(u);
@@ -161,6 +194,12 @@ public sealed class Dictation : IDisposable
             CloseMicLater();
             return;
         }
+        Finish(u);
+    }
+
+    /// <summary>The talking is over: settle the text and type it (or give it to Claude).</summary>
+    private void Finish(Utterance u)
+    {
         u.Released = true;
         var text = Task.Run(() => Settle(u));
         var before = _typed;
@@ -257,7 +296,7 @@ public sealed class Dictation : IDisposable
     }
 
     /// <summary>Speech is well above this; a quiet room is well below.</summary>
-    internal const double SilenceRms = 250;
+    public const double SilenceRms = 250;
 
     private async Task DisposeLater(Utterance u)
     {
@@ -311,6 +350,7 @@ public sealed class Dictation : IDisposable
         public Task? Started { get; set; }
         public string? Error { get; set; }
         public volatile bool Done, Released;
+        public bool HandsFree { get; set; }
         public volatile string LastText = "";
         public CancellationTokenSource Cancel { get; } = new();
     }

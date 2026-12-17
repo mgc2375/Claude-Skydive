@@ -274,7 +274,8 @@ internal sealed class WindowsCaption : ICaption
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
             var scale = DeviceDpi / 96f;
-            var dot = _state switch { CaptionState.Listening => Color.FromArgb(255, 64, 64), CaptionState.Finishing => Color.FromArgb(255, 190, 50), _ => Color.FromArgb(180, 180, 180) };
+            var dot = _state switch { CaptionState.Listening => Color.FromArgb(255, 64, 64), CaptionState.Finishing => Color.FromArgb(255, 190, 50),
+                CaptionState.Claude => Color.FromArgb(217, 119, 87), _ => Color.FromArgb(180, 180, 180) };
             using (var b = new SolidBrush(dot)) g.FillEllipse(b, 16 * scale, Height / 2f - 6 * scale, 12 * scale, 12 * scale);
             var size = g.MeasureString(_text, _font);
             using var tb = new SolidBrush(_state == CaptionState.Error ? Color.FromArgb(255, 160, 160) : Color.White);

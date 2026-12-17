@@ -14,6 +14,7 @@ namespace ClaudeSkydive.Mac;
 ///                  [--voice]                        hold the talk key (fn), talk, let go: typed where you are (NVIDIA speech, voice.json)
 /// skydived --gestures-send ... --voice             ...and what you say on this Mac is typed on that machine
 /// skydived --voice-send host[:port] | wss://relay --code CODE   voice only: talk on this Mac, typed on that machine
+/// skydived --voice-check                            record a few seconds and see which way of reaching NVIDIA's speech works here
 /// skydived --gesture-code                           print this machine's pairing code
 /// One per user. Needs Accessibility, Screen Recording and Input Monitoring for its app (or the
 /// terminal it runs in): it asks on first start and says plainly which are missing.
@@ -35,6 +36,8 @@ internal static class Program
         if (Arg("--voice-send", "") is { Length: > 0 } voiceTarget)
             return VoiceSend(voiceTarget, Arg("--code", ""), Arg("--name", Environment.MachineName), Arg("--relay-token", "") is { Length: > 0 } vrt ? vrt : null);
         if (args.Contains("--gesture-code")) { Console.WriteLine(GestureSettings.LoadOrCreate().Code); return 0; }
+        if (args.Contains("--voice-check"))
+            return VoiceCheck.RunAsync(new MacMicrophone(), Console.WriteLine).GetAwaiter().GetResult();
         if (args.Contains("--version")) { Console.WriteLine($"claude-skydive for macOS, helper v{Sd.sd_version()}"); return 0; }
 
         // --gaze turns on look and pinch (glasses app on this Mac); an optional number after it is the port.
@@ -125,6 +128,8 @@ internal static class Program
         // Voice: hold the talk key, talk, let go - typed here, as you.
         VoiceTyper? typer = null;
         Voice.Dictation? dictation = null;
+        // The caption also carries Claude's short messages to you (tell_user), voice on or not.
+        if (pipeline is not null) pipeline.Services.Tell = new CaptionTeller(new MacCaption(), () => dictation?.Active == true).Tell;
         if (args.Contains("--voice"))
         {
             typer = new VoiceTyper(arbiter);

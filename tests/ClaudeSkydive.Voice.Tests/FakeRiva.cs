@@ -17,6 +17,7 @@ internal sealed class FakeRiva : RivaSpeechRecognition.RivaSpeechRecognitionBase
 {
     private WebApplication? _app;
     public string Url { get; private set; } = "";
+    public string UploadUrl { get; private set; } = "";
     public readonly List<string> Calls = new();
     public StreamingRecognitionConfig? LastConfig;
     public Metadata? LastHeaders;
@@ -30,14 +31,29 @@ internal sealed class FakeRiva : RivaSpeechRecognition.RivaSpeechRecognitionBase
         var fake = new FakeRiva();
         var b = WebApplication.CreateSlimBuilder();
         b.Logging.ClearProviders();
-        b.WebHost.ConfigureKestrel(k => k.Listen(IPAddress.Loopback, 0, o => o.Protocols = HttpProtocols.Http2));
+        b.WebHost.ConfigureKestrel(k =>
+        {
+            k.Listen(IPAddress.Loopback, 0, o => o.Protocols = HttpProtocols.Http2);  // gRPC (live)
+            k.Listen(IPAddress.Loopback, 0, o => o.Protocols = HttpProtocols.Http1);  // the uploads route
+        });
         b.Services.AddGrpc();
         b.Services.AddSingleton(fake);
         var app = b.Build();
         app.MapGrpcService<FakeRiva>();
+        // The HTTPS uploads route, the same way NVIDIA's answers it.
+        app.MapPost("/v1/audio/transcriptions", async (Microsoft.AspNetCore.Http.HttpRequest req) =>
+        {
+            var form = await req.ReadFormAsync();
+            using var ms = new MemoryStream();
+            await form.Files["file"]!.CopyToAsync(ms);
+            var samples = ClaudeSkydive.Voice.Pcm.FromWav(ms.ToArray());
+            return Microsoft.AspNetCore.Http.Results.Json(new { text = $"uploaded {samples.Length / 16} ms" });
+        });
         await app.StartAsync();
         fake._app = app;
-        fake.Url = app.Urls.First();
+        var urls = app.Urls.ToList();
+        fake.Url = urls[0];
+        fake.UploadUrl = urls[1] + "/v1/audio/transcriptions";
         return fake;
     }
 

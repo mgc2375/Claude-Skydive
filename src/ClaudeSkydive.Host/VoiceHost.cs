@@ -95,3 +95,85 @@ public static class VoiceMessages
     /// <summary>The text, at most 4000 characters (one dictation; anything longer is not dictation).</summary>
     public static string? TextOf(JsonNode m) => m["text"]?.GetValue<string>() is { Length: > 0 and <= 4000 } t ? t : null;
 }
+
+/// <summary>Messages from Claude in the caption (tell_user): shown for a few seconds, never over your own dictation.</summary>
+public sealed class CaptionTeller
+{
+    private readonly ICaption _caption;
+    private readonly Func<bool> _dictating;
+    private long _shown;
+    public CaptionTeller(ICaption caption, Func<bool>? dictating = null) { _caption = caption; _dictating = dictating ?? (() => false); }
+
+    public void Tell(string text, int seconds)
+    {
+        Log.Info($"Claude says: {text}");
+        if (_dictating()) return; // you are talking: the log and the agents' notes still have it
+        var mine = Interlocked.Increment(ref _shown);
+        _caption.Show(text, CaptionState.Claude);
+        _ = Task.Delay(TimeSpan.FromSeconds(seconds)).ContinueWith(_ =>
+        {
+            if (Interlocked.Read(ref _shown) == mine && !_dictating()) _caption.Hide();
+        }, TaskScheduler.Default);
+    }
+}
+
+/// <summary>
+/// skydived --voice-check: records a few seconds, then tries both ways of reaching NVIDIA with it and says which
+/// works on this machine's network, how fast, and what was heard. Nothing is typed.
+/// </summary>
+public static class VoiceCheck
+{
+    public static async Task<int> RunAsync(IMicrophone mic, Action<string> say, int seconds = 4)
+    {
+        VoiceOptions o;
+        try { o = VoiceOptions.Load(); }
+        catch (Exception ex) { say($"FAIL voice.json: {ex.Message}"); return 2; }
+        if (!o.HasKey) { say("FAIL no NVIDIA API key (set NVIDIA_API_KEY or api_key in nvidia.json)."); return 2; }
+        say($"Recording {seconds} seconds: say a sentence now...");
+        var audio = new List<short>();
+        try { mic.Start(a => { lock (audio) audio.AddRange(a); }); }
+        catch (Exception ex) { say($"FAIL microphone: {ex.Message}"); return 2; }
+        await Task.Delay(TimeSpan.FromSeconds(seconds)).ConfigureAwait(false);
+        mic.Stop();
+        short[] samples;
+        lock (audio) samples = audio.ToArray();
+        var loudest = 0.0;
+        for (var i = 0; i + Pcm.Samples(100) <= samples.Length; i += Pcm.Samples(100)) loudest = Math.Max(loudest, Pcm.Rms(samples.AsSpan(i, Pcm.Samples(100))));
+        say($"{(samples.Length > 0 ? "PASS" : "FAIL")} microphone: {Pcm.Seconds(samples.Length):0.0} s recorded, loudest {loudest:0} (speech is usually 1000+, silence under {Dictation.SilenceRms:0}).");
+        if (samples.Length == 0) return 2;
+        if (loudest < Dictation.SilenceRms) say("WARN only silence was heard: is the microphone muted, or not allowed for this app?");
+
+        var live = false;
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        using (var e = new LiveSpeech(o))
+        {
+            try
+            {
+                await using var s = await e.StartAsync(default).ConfigureAwait(false);
+                var started = sw.ElapsedMilliseconds;
+                for (var i = 0; i < samples.Length; i += Pcm.Samples(100)) s.Push(samples.AsSpan(i, Math.Min(Pcm.Samples(100), samples.Length - i)));
+                sw.Restart();
+                var text = Spoken.Fix(await s.FinishAsync(default).ConfigureAwait(false), o.Replace);
+                say($"PASS live (nemotron-asr-streaming): connected in {started} ms, text {sw.ElapsedMilliseconds} ms after the audio: \"{text}\"");
+                live = true;
+            }
+            catch (SpeechException ex) { say($"FAIL live: {ex.Message}"); }
+        }
+        var uploads = false;
+        sw.Restart();
+        using (var e = new ChunkSpeech(o))
+        {
+            try
+            {
+                var text = Spoken.Fix(await e.TranscribeAsync(samples, default).ConfigureAwait(false), o.Replace);
+                say($"PASS uploads (parakeet-ctc-1.1b): {sw.ElapsedMilliseconds} ms: \"{text}\"");
+                uploads = true;
+            }
+            catch (SpeechException ex) { say($"FAIL uploads: {ex.Message}"); }
+        }
+        say(live ? "Voice will hear you live here (words as you say them)."
+            : uploads ? "Voice will use the uploads here (words about half a second behind): this network does not carry the live connection."
+            : "Voice cannot reach NVIDIA from here: check the key and that grpc.nvcf.nvidia.com can be reached.");
+        return live || uploads ? 0 : 1;
+    }
+}

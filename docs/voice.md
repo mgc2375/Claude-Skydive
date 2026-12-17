@@ -22,6 +22,12 @@ let go       -> the final text -> typed at the keyboard focus (or on the paired 
 
 The NVIDIA key is the one the NVIDIA layer uses: `NVIDIA_API_KEY`, or `api_key` in `nvidia.json`.
 
+**Hands-free:** tap the talk key twice quickly and it keeps listening without you holding it ("hands-free" in the
+caption); tap it once more to finish. It stops by itself after 5 minutes.
+
+**Checking a machine:** `skydived --voice-check` records 4 seconds, then tries both ways of reaching NVIDIA with it
+and says which one works on this network, how fast, and what it heard (PASS / FAIL lines; nothing is typed).
+
 ## How it hears you
 
 Two ways to reach NVIDIA, picked by itself each time you start talking:
@@ -52,6 +58,9 @@ Start with **"Claude, ..."** and what you say goes to the agents as your instruc
 "To Claude: ...". The agents see it in their next look as a `said` event, with a sharp close-up of where your mouse
 was, so "this one" and "here" mean something. An agent with nothing to do can wait for you: a look with
 `until [{type: said}]` and a long timeout returns the moment you speak (or `text` to wait for particular words).
+
+Claude can answer in the same caption (the `tell_user` tool, shown with an orange dot): "Done: 14 doors tagged on
+Level 2", or a quick question you answer by talking. A message never covers your own dictation.
 
 It works across machines too: talk on the Mac, and the agents on the office PC hear it (the PC needs the live
 pipeline on, which it is unless started with `--no-live`). Anything not starting with Claude's name is typed as before.

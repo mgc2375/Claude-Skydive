@@ -1312,6 +1312,7 @@ SD_API int sd_talk_key(int keycode, sd_tap_cb cb) {
     [[NSBezierPath bezierPathWithRoundedRect:r xRadius:r.size.height / 2 yRadius:r.size.height / 2] fill];
     NSColor *dot = self.state == 0 ? [NSColor colorWithSRGBRed:1 green:0.25 blue:0.25 alpha:1]
                  : self.state == 1 ? [NSColor colorWithSRGBRed:1 green:0.75 blue:0.2 alpha:1]
+                 : self.state == 3 ? [NSColor colorWithSRGBRed:0.85 green:0.47 blue:0.34 alpha:1]
                                    : [NSColor colorWithSRGBRed:0.7 green:0.7 blue:0.7 alpha:1];
     [dot setFill];
     CGFloat mid = NSMidY(r);
