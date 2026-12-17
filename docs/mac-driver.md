@@ -34,8 +34,10 @@ macOS loads a driver only when it is signed with Apple's DriverKit permissions:
   They are listed in `driver/mac/ClaudeSkydiveHID/ClaudeSkydiveHID.entitlements`; the HID family
   ones are offered for development, and distribution needs Apple's approval. Then build with
   `TEAM=<team id> driver/mac/build.sh`. Running it with SIP on requires notarising.
-- **For development without signing:** turn System Integrity Protection off (Recovery, then
-  `csrutil disable`), run `systemextensionsctl developer on`, then `scripts/install-mac-driver.sh`.
+- **For testing without signing:** `scripts/mac-test-setup.sh` (it is in the Mac package). It checks
+  SIP and says how to turn it off from Recovery, which is the one step it cannot do. Then it turns
+  on developer mode, signs the driver ad hoc for that Mac, installs and loads it, installs the
+  daemon and runs the self test. At the end it prints how to put everything back.
 
 Without the driver, everything still works: hands use CoreGraphics events, and `skydived --selftest`
 says which one is in use.

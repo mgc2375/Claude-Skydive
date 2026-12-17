@@ -90,7 +90,7 @@ jobs:
           done
           cp native/mac/libskydive.dylib $out/
           cp -R "driver/mac/build/Build/Products/Release/ClaudeSkydive Driver.app" $out/
-          cp scripts/install-mac-driver.sh $out/
+          cp scripts/install-mac-driver.sh scripts/mac-test-setup.sh $out/
           cp scripts/install-mac.sh README.md $out/
           rm -f $out/*.pdb
           # The daemon starts and loads its helper (no permissions are needed for this).
