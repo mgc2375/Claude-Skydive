@@ -5,8 +5,8 @@ set -e
 cd "$(dirname "$0")"
 xcodegen generate --quiet
 if [ -n "$TEAM" ]; then SIGN="DEVELOPMENT_TEAM=$TEAM"; else SIGN="CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO"; fi
-xcodebuild -project ClaudeSkydiveDriver.xcodeproj -scheme ClaudeSkydiveDriver -configuration Release \
-  -derivedDataPath build $SIGN build | tail -5
+xcodebuild -quiet -project ClaudeSkydiveDriver.xcodeproj -scheme ClaudeSkydiveDriver -configuration Release \
+  -destination 'generic/platform=macOS' -derivedDataPath build $SIGN build
 APP="build/Build/Products/Release/ClaudeSkydive Driver.app"
 DEXT="$APP/Contents/Library/SystemExtensions/com.claudeskydive.driver.hid.dext"
 if [ ! -d "$DEXT" ]; then
