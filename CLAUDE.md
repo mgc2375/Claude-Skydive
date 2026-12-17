@@ -42,3 +42,9 @@ Rules for working in this repo.
 * Teams (`src/ClaudeSkydive.Core/Board/Team.cs`): a brain's job must never touch an area another brain has claimed
   (`TeamBoard.Admit`, checked in `BoardScheduler.Post`). Helper agents share one MCP connection, so anything per brain
   (looks, coordinates) is keyed by brain name (`CursorSession.ForBrain`, `LiveServices.Looks`), never by connection.
+* Platforms: `src/ClaudeSkydive.Host` is the shared daemon inside (live pipeline, frame loop, log) behind `IPlatform`.
+  `src/ClaudeSkydive.Daemon` is Windows, and `src/ClaudeSkydive.Mac` with `native/mac/skydive_mac.m` (libskydive.dylib) is macOS.
+  `skydive_mac.h` is the contract between the helper and `Native/Sd.cs`, so change both together. Mac screen units are points.
+  Every event the Mac daemon posts carries `Sd.Marker`, so the event tap can tell agents from people: keep it that way.
+* Direct routes (`IDirectRoute`): `DirectInput` (Windows, mchook) and `PidInput` (macOS, per-app events, one hand per app at
+  a time, a held button keeps the app's turn). A route that cannot reach a target throws `NotDirectException`.

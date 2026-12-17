@@ -19,7 +19,7 @@ public sealed record LayaOptions
     public string? FastModel { get; init; }
     /// <summary>The fp32 ONNX model (exact). Optional.</summary>
     public string? ExactModel { get; init; }
-    /// <summary>Use the GPU through DirectML when the native runtime has it.</summary>
+    /// <summary>Use the GPU: DirectML on Windows, Core ML on macOS, when the native runtime has it.</summary>
     public bool UseGpu { get; init; } = true;
     /// <summary>The fast path's answer is kept only when its top probability reaches this; otherwise the exact model decides.</summary>
     public double FastAcceptAt { get; init; } = 0.85;
@@ -99,10 +99,19 @@ public sealed class LayaDecider : IDecider, IDisposable
         {
             try
             {
-                so.AppendExecutionProvider_DML(0);
-                Device = "gpu (DirectML)";
+                if (OperatingSystem.IsMacOS())
+                {
+                    // Apple silicon: the Neural Engine / GPU through Core ML, CPU for anything it cannot take.
+                    so.AppendExecutionProvider_CoreML(CoreMLFlags.COREML_FLAG_ENABLE_ON_SUBGRAPH);
+                    Device = "Neural Engine / GPU (Core ML)";
+                }
+                else
+                {
+                    so.AppendExecutionProvider_DML(0);
+                    Device = "gpu (DirectML)";
+                }
             }
-            catch { /* this native build has no DirectML, or no GPU: CPU */ }
+            catch { /* this native build has no DirectML / Core ML, or no GPU: CPU */ }
         }
         return new InferenceSession(path, so);
     }

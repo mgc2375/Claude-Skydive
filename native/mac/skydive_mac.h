@@ -1,0 +1,73 @@
+// libskydive: the macOS pieces the C# daemon cannot reach directly. Plain C ABI; strings are UTF-8;
+// every char* / uint8_t* returned is malloc'd and freed with sd_free. Coordinates are global screen
+// points with the origin at the top-left of the main display (CoreGraphics' convention).
+#pragma once
+#include <stdint.h>
+
+#define SD_API __attribute__((visibility("default")))
+
+SD_API int sd_version(void);
+SD_API void sd_free(void *p);
+/// The last error on this thread, or "".
+SD_API const char *sd_last_error(void);
+
+// ---- permissions
+SD_API int sd_ax_trusted(int prompt);
+SD_API int sd_screen_access(int request);
+
+// ---- screen
+/// Fills x, y, w, h per display (main first); returns how many.
+SD_API int sd_displays(double *out, int max);
+/// Region (points) scaled to outW x outH, BGRA into the caller's buffer (outW*outH*4). 0 = ok.
+SD_API int sd_capture(double x, double y, double w, double h, int outW, int outH, uint8_t *bgra);
+/// Leave this process's own windows (the cursor markers) out of captures.
+SD_API void sd_capture_exclude_self(int exclude);
+SD_API int sd_encode(const uint8_t *bgra, int w, int h, int png, int quality, uint8_t **out, int *outLen);
+/// Text lines in a BGRA image: JSON [{"t":text,"x":..,"y":..,"w":..,"h":..}] in image pixels.
+SD_API char *sd_ocr(const uint8_t *bgra, int w, int h);
+/// Draw a caption into a BGRA image (rows top to bottom) at x, y (its top-left), in the colour 0xRRGGBB.
+SD_API void sd_draw_text(uint8_t *bgra, int w, int h, int x, int y, const char *utf8, int rgb, double size);
+
+// ---- apps and input
+/// The app window under a point (not ours): pid (0 = none), its window number, its name.
+SD_API int sd_pid_at(double x, double y, int64_t *window, char *name, int nameLen);
+SD_API int sd_secure_input(void);
+SD_API void sd_cursor(double *x, double *y);
+/// kind: 0 move, 1 down, 2 up, 3 drag. button: 0 left 1 right 2 middle 3 x1 4 x2. mods: 1 shift 2 ctrl 4 alt 8 cmd.
+/// pid 0 = the real system cursor; otherwise into that app (window = its window number). marker tags our events.
+SD_API void sd_mouse(int pid, int64_t window, int kind, double x, double y, int button, int clicks, int mods, int64_t marker);
+SD_API void sd_scroll(int pid, int64_t window, double x, double y, int dy, int dx, int mods, int64_t marker);
+SD_API void sd_key(int pid, int keycode, int down, int mods, int64_t marker);
+SD_API void sd_text(int pid, const char *utf8, int64_t marker);
+
+// ---- accessibility (JSON elements: id, name, role, automation_id, window, bounds [x,y,w,h], value, actions[], enabled, ...)
+SD_API char *sd_ax_at(double x, double y);
+/// query: {"name","role","automation_id","window","exact","region":[x,y,w,h]}; returns [elements] in reading order.
+SD_API char *sd_ax_find(const char *queryJson, int max);
+/// root: an element id, or null for the focused app's focused window (or the window titled `window`).
+/// Returns {"nodes":[{"d":depth,"e":element}],"truncated":bool}.
+SD_API char *sd_ax_tree(const char *rootId, const char *window, int depth, int max);
+SD_API char *sd_ax_focused(void);
+/// The control around this one, or NULL at the top.
+SD_API char *sd_ax_parent(const char *id);
+/// action: invoke toggle select expand collapse set_value set_range focus scroll_into_view. Returns the element after.
+SD_API char *sd_ax_do(const char *id, const char *action, const char *value);
+
+// ---- events
+/// kind: 1 window_opened 2 window_closed 3 focus 4 menu_opened 5 menu_closed 6 value; json: UiInfo fields.
+typedef void (*sd_ui_cb)(int kind, const char *json);
+SD_API int sd_watch_ui(sd_ui_cb cb);
+/// what: 1 a person used the mouse or keyboard, 2 pause hotkey (ctrl+opt+shift+P), 3 stop hotkey (ctrl+opt+shift+X).
+typedef void (*sd_tap_cb)(int what);
+SD_API int sd_tap(sd_tap_cb cb, int64_t marker);
+
+// ---- the app itself
+/// Cursor markers: JSON [{"id","name","color","x","y","acting"}].
+SD_API void sd_overlay(const char *cursorsJson);
+/// Run the app's main loop on the main thread (blocks until sd_stop).
+SD_API void sd_run(void);
+SD_API void sd_stop(void);
+
+// ---- self test
+SD_API void sd_test_window(void);
+SD_API char *sd_test_state(void);

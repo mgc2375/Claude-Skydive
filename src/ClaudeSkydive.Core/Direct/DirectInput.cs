@@ -43,7 +43,7 @@ public static class Wm
 /// wait for each other: the only ordering is that one hand's context and message stay adjacent in a
 /// thread's queue, which takes microseconds.
 /// </summary>
-public sealed class DirectInput
+public sealed class DirectInput : IDirectRoute
 {
     public const uint ConcurrentFlag = 1u << 24, ForgetFlag = 1u << 25;
 
@@ -81,6 +81,8 @@ public sealed class DirectInput
     }
 
     /// <summary>Can this gesture go direct? (Everything that is input; waits and moves are handled anyway.)</summary>
+    bool IDirectRoute.Handles(Gesture g) => Handles(g);
+
     public static bool Handles(Gesture g) => g is ClickGesture or PressGesture or ReleaseGesture or DragGesture or ScrollGesture
         or HoverGesture or TypeGesture or KeysGesture or MoveGesture or WaitGesture or SequenceGesture;
 

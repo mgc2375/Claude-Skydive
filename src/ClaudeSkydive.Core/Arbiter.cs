@@ -58,7 +58,7 @@ public sealed class Arbiter : IDisposable
     private readonly Dictionary<int, InputRoute> _routes = new();
 
     /// <summary>Direct input (posted messages + in-app contexts); null where it is not available.</summary>
-    public Direct.DirectInput? Direct { get; set; }
+    public Direct.IDirectRoute? Direct { get; set; }
     public InputRoute DefaultRoute { get; set; } = InputRoute.Real;
 
     /// <summary>The accessibility layer, for ui gestures and as a fallback route; null where it is not available.</summary>
@@ -232,7 +232,7 @@ public sealed class Arbiter : IDisposable
                 ?? throw new GestureException(ErrorCodes.BadRequest, $"{gesture.Describe} has no accessibility equivalent (only a left click and typing into a field do); use another route.");
             return RunAccessAsync(cursor, means, gesture, ct);
         }
-        if (r != InputRoute.Real && Direct is not null && gesture.UsesInput && ClaudeSkydive.Direct.DirectInput.Handles(gesture))
+        if (r != InputRoute.Real && Direct is not null && gesture.UsesInput && Direct.Handles(gesture))
         {
             if (Direct.Resolve is null && _finder is not null) Direct.Resolve = (g, c) => Sight.Targets.ResolveAsync(g, _finder, c);
             return RunDirectAsync(cursor, gesture, r, ct);

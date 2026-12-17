@@ -1,0 +1,115 @@
+using System.Text.Json.Nodes;
+using ClaudeSkydive.Host;
+using ClaudeSkydive.Mac.Native;
+
+namespace ClaudeSkydive.Mac;
+
+/// <summary>
+/// skydived (macOS) [--selftest] [--cursors N] [--hands N] [--fps N] [--live-dir DIR] [--laya DIR] [--no-laya]
+///                  [--no-live] [--input auto|direct|access|real] [--no-access] [--hide-markers-in-screenshots]
+/// One per user. Needs Accessibility, Screen Recording and Input Monitoring for its app (or the
+/// terminal it runs in): it asks on first start and says plainly which are missing.
+/// </summary>
+internal static class Program
+{
+    private static Sd.TapCallback? _tap; // kept alive while native code holds it
+
+    private static int Main(string[] args)
+    {
+        Log.Echo = true;
+        if (args.Length == 2 && args[0] == "--register-desktop") return RegisterDesktop(args[1]);
+        if (!OperatingSystem.IsMacOS()) { Console.Error.WriteLine("This is the macOS daemon; on Windows run the Windows one."); return 2; }
+        try { Sd.sd_version(); }
+        catch (DllNotFoundException) { Console.Error.WriteLine("libskydive.dylib is missing next to skydived (build it with native/mac/build.sh)."); return 2; }
+        if (args.Contains("--version")) { Console.WriteLine($"claude-skydive for macOS, helper v{Sd.sd_version()}"); return 0; }
+
+        string Arg(string name, string fallback)
+        {
+            var i = Array.IndexOf(args, name);
+            return i >= 0 && i + 1 < args.Length ? args[i + 1] : fallback;
+        }
+
+        // Ask for what macOS guards, once; then say plainly what is still missing.
+        var ax = Sd.sd_ax_trusted(prompt: 1) == 1;
+        var screen = Sd.sd_screen_access(request: 1) == 1;
+        if (!ax) Log.Error("Accessibility is off for this app: hands cannot act and controls cannot be read. System Settings > Privacy & Security > Accessibility.");
+        if (!screen) Log.Error("Screen Recording is off for this app: the eyes see nothing. System Settings > Privacy & Security > Screen Recording.");
+        if (args.Contains("--selftest")) return MacSelfTest.Run();
+
+        using var single = SingleInstance();
+        if (single is null) { Console.Error.WriteLine("claude-skydive is already running."); return 1; }
+
+        var cursors = int.TryParse(Arg("--cursors", "8"), out var n) ? Math.Clamp(n, 1, 16) : 8;
+        var backend = new MacRealInput(cursors);
+        using var arbiter = new Arbiter(backend);
+        if (!args.Contains("--no-access")) arbiter.Access = new ClaudeSkydive.Access.AccessInput(new MacAccessibility());
+        if (args.Contains("--hide-markers-in-screenshots")) Sd.sd_capture_exclude_self(1);
+
+        // Markers, a person at the mouse, and the hotkeys (ctrl+option+shift+P pause, +X stop).
+        arbiter.CursorsChanged += list => Sd.sd_overlay(new JsonArray(list.Select(c => (JsonNode)new JsonObject
+        {
+            ["id"] = c.Id, ["name"] = c.Name, ["color"] = c.Color, ["x"] = c.Position.X, ["y"] = c.Position.Y, ["acting"] = c.Acting,
+        }).ToArray()).ToJsonString());
+        _tap = what =>
+        {
+            if (what == 1) arbiter.NotifyHumanInput();
+            else if (what == 2)
+            {
+                if (arbiter.PauseReason is null) arbiter.Pause("paused from the keyboard (ctrl+option+shift+P resumes)");
+                else arbiter.Resume();
+            }
+            else if (what == 3) arbiter.EmergencyStop("emergency stop from the keyboard (ctrl+option+shift+P resumes)");
+        };
+        if (Sd.sd_tap(_tap, Sd.Marker) == 0) Log.Error($"Agents will not pause for a person, and the hotkeys are off: {Sd.LastError}.");
+
+        using var server = new DaemonServer(arbiter, MacPlatform.Capture, Sd.Displays, Log.Info, Log.Error);
+        var platform = new MacPlatform();
+        LivePipeline? pipeline = null;
+        if (!args.Contains("--no-live"))
+        {
+            var hands = int.TryParse(Arg("--hands", "4"), out var h) ? Math.Clamp(h, 1, cursors - 1) : 4;
+            var fps = int.TryParse(Arg("--fps", "15"), out var f) ? f : 15;
+            var folder = Arg("--live-dir", Path.Combine(DaemonInfo.Directory, "live"));
+            var input = Arg("--input", "auto").ToLowerInvariant() switch
+            {
+                "real" => InputRoute.Real, "direct" => InputRoute.Direct, "access" => InputRoute.Access, _ => InputRoute.Auto,
+            };
+            pipeline = new LivePipeline(arbiter, new LiveOptions(hands, fps, folder, Arg("--laya", "") is { Length: > 0 } l ? l : null, !args.Contains("--no-laya"), input), platform);
+            server.Live = pipeline.Services;
+        }
+        server.Start();
+        Log.Info($"claude-skydive for macOS: {backend.VirtualScreen} ({Sd.Displays().Count} display(s)); accessibility {(ax ? "on" : "OFF")}, screen recording {(screen ? "on" : "OFF")}.");
+
+        Console.CancelKeyPress += (_, e) => { e.Cancel = true; Sd.sd_stop(); };
+        AppDomain.CurrentDomain.ProcessExit += (_, _) => Sd.sd_stop();
+        Sd.sd_run(); // the main thread runs the app (markers) until stopped
+        pipeline?.Dispose();
+        Log.Info("Exiting.");
+        return 0;
+    }
+
+    /// <summary>Add the MCP server to Claude Desktop's config (claude_desktop_config.json), keeping everything else.</summary>
+    private static int RegisterDesktop(string mcpExe)
+    {
+        var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Library", "Application Support", "Claude");
+        if (!Directory.Exists(dir)) { Console.WriteLine("Claude Desktop is not installed; skipped."); return 0; }
+        var path = Path.Combine(dir, "claude_desktop_config.json");
+        var cfg = File.Exists(path) ? JsonNode.Parse(File.ReadAllText(path)) as JsonObject ?? new JsonObject() : new JsonObject();
+        if (cfg["mcpServers"] is not JsonObject servers) cfg["mcpServers"] = servers = new JsonObject();
+        servers["claude-skydive"] = new JsonObject { ["command"] = mcpExe };
+        File.WriteAllText(path, cfg.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
+        Console.WriteLine($"Registered with Claude Desktop ({path}). Restart Claude Desktop to load it.");
+        return 0;
+    }
+
+    /// <summary>An exclusive lock on a file in the daemon folder: one daemon per user.</summary>
+    private static FileStream? SingleInstance()
+    {
+        try
+        {
+            Directory.CreateDirectory(DaemonInfo.Directory);
+            return new FileStream(Path.Combine(DaemonInfo.Directory, "daemon.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        }
+        catch (IOException) { return null; }
+    }
+}

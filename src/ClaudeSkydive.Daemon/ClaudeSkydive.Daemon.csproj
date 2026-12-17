@@ -14,6 +14,7 @@
   <ItemGroup>
     <ProjectReference Include="..\ClaudeSkydive.Core\ClaudeSkydive.Core.csproj" />
     <ProjectReference Include="..\ClaudeSkydive.Decide\ClaudeSkydive.Decide.csproj" />
+    <ProjectReference Include="..\ClaudeSkydive.Host\ClaudeSkydive.Host.csproj" />
     <ProjectReference Include="..\ClaudeSkydive.Uia\ClaudeSkydive.Uia.csproj" />
   </ItemGroup>
   <ItemGroup>
