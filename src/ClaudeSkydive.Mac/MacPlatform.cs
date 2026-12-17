@@ -72,6 +72,9 @@ internal sealed class MacPlatform : IPlatform
         return new Shot(Sd.Encode(bgra, mapping.ImageWidth, mapping.ImageHeight, png, request.Quality), png ? "image/png" : "image/jpeg", mapping);
     }
 
+    public byte[] Encode(byte[] bgr, int width, int height, bool png, int quality) =>
+        Sd.Encode(Pixels.ToBgra(bgr, width, height, 1), width, height, png, quality);
+
     public ITextReader? CreateTextReader(out string why)
     {
         why = "Vision text recognition (on this Mac)";

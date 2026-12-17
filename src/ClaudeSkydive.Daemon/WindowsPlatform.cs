@@ -20,6 +20,27 @@ internal sealed class WindowsPlatform : IPlatform, IDisposable
     public ClipImage Render(ClipPlan plan, string format, int quality) => Live.ClipRenderer.Render(plan, format, quality);
     public IScreenReader Screen { get; } = new Sight.GdiScreenReader();
 
+    public byte[] Encode(byte[] bgr, int width, int height, bool png, int quality)
+    {
+        using var bmp = new System.Drawing.Bitmap(width, height, System.Drawing.Imaging.PixelFormat.Format24bppRgb);
+        var data = bmp.LockBits(new System.Drawing.Rectangle(0, 0, width, height), System.Drawing.Imaging.ImageLockMode.WriteOnly, bmp.PixelFormat);
+        try
+        {
+            for (var y = 0; y < height; y++) Marshal.Copy(bgr, y * width * 3, data.Scan0 + y * data.Stride, width * 3);
+        }
+        finally { bmp.UnlockBits(data); }
+        using var ms = new MemoryStream();
+        if (png) bmp.Save(ms, System.Drawing.Imaging.ImageFormat.Png);
+        else
+        {
+            var jpeg = System.Drawing.Imaging.ImageCodecInfo.GetImageEncoders().First(e => e.FormatID == System.Drawing.Imaging.ImageFormat.Jpeg.Guid);
+            using var p = new System.Drawing.Imaging.EncoderParameters(1);
+            p.Param[0] = new System.Drawing.Imaging.EncoderParameter(System.Drawing.Imaging.Encoder.Quality, (long)quality);
+            bmp.Save(ms, jpeg, p);
+        }
+        return ms.ToArray();
+    }
+
     public ITextReader? CreateTextReader(out string why) => Sight.WindowsOcr.TryCreate(out why);
 
     public IDisposable? WatchUi(Action<string, UiInfo> sink, out string why)

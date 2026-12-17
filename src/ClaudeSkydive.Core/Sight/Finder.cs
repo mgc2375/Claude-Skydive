@@ -24,6 +24,9 @@ public sealed class Finder
 
     public bool CanReadText => _ocr is not null;
 
+    /// <summary>NVIDIA's hosted vision: targets described in words, and text the PC's own reader misses.</summary>
+    public Remote.RemoteVision? Remote { get; set; }
+
     /// <summary>The accessibility layer, for element targets; null where it is not available.</summary>
     public Access.IAccessibility? Access { get; set; }
 
@@ -46,8 +49,17 @@ public sealed class Finder
 
     public async Task<IReadOnlyList<TargetHit>> FindAllAsync(Target t, CancellationToken ct)
     {
-        if ((t.Text is not null ? 1 : 0) + (t.Image is not null ? 1 : 0) + (t.Element is not null ? 1 : 0) != 1)
-            throw new GestureException(ErrorCodes.BadRequest, "a target is text, image or element (one of them).");
+        if ((t.Text is not null ? 1 : 0) + (t.Image is not null ? 1 : 0) + (t.Element is not null ? 1 : 0) + (t.Looks is not null ? 1 : 0) != 1)
+            throw new GestureException(ErrorCodes.BadRequest, "a target is text, image, element or looks (one of them).");
+        if (t.Looks is { } what)
+        {
+            var remote = Remote is { CanSee: true } rv ? rv
+                : throw new GestureException(ErrorCodes.Failed, "targets described in words need the NVIDIA layer (a key and share_screen in nvidia.json).");
+            var where = t.Region is { Length: 4 } lr ? new RectPx(lr[0], lr[1], lr[2], lr[3]) : _primary();
+            var shot = await Task.Run(() => _screen.Capture(where), ct).ConfigureAwait(false);
+            try { return await remote.LocateAsync(what, shot, ct).ConfigureAwait(false); }
+            catch (Remote.RemoteException ex) { throw new GestureException(ErrorCodes.Failed, $"could not look for '{what}': {ex.Message}"); }
+        }
         if (t.Element is { } q)
         {
             var access = Access ?? throw new GestureException(ErrorCodes.Failed, "this PC has no accessibility reader, so element targets are not available.");
@@ -67,7 +79,18 @@ public sealed class Finder
         }
         if (_ocr is null) throw new GestureException(ErrorCodes.Failed, "this PC cannot read text on screen (no OCR engine).");
         var lines = await ReadAsync(region, ct).ConfigureAwait(false);
-        return Match(lines, t.Text!);
+        var hits = Match(lines, t.Text!);
+        // Not found by the PC's own reader: one try with NVIDIA's (small, rotated or dense text).
+        if (hits.Count == 0 && Remote is { CanSee: true, Options.HardReading: true } hard)
+        {
+            try
+            {
+                var shot = await Task.Run(() => _screen.Capture(region), ct).ConfigureAwait(false);
+                hits = Match(await hard.ReadAsync(shot, ct).ConfigureAwait(false), t.Text!);
+            }
+            catch (Remote.RemoteException) { /* the local answer stands: not found */ }
+        }
+        return hits;
     }
 
     public async Task<TargetHit> FindAsync(Target t, CancellationToken ct)
@@ -79,6 +102,16 @@ public sealed class Finder
                 : $"only {all.Count} of {t.Describe} on screen; nothing was done.");
         var hit = all[t.Occurrence - 1];
         return hit with { Bounds = hit.Bounds with { X = hit.Bounds.X + t.OffsetX, Y = hit.Bounds.Y + t.OffsetY } };
+    }
+
+    /// <summary>Is a looks condition true now? Null = the model could not tell (counts as not yet).</summary>
+    public async Task<bool?> LooksAsync(Perception.LooksCondition c, CancellationToken ct)
+    {
+        var remote = Remote is { CanSee: true } rv ? rv : throw new GestureException(ErrorCodes.Failed, "looks conditions need the NVIDIA layer.");
+        var region = c.Region is { Length: 4 } r ? new RectPx(r[0], r[1], r[2], r[3]) : _primary();
+        var shot = await Task.Run(() => _screen.Capture(region), ct).ConfigureAwait(false);
+        try { return (await remote.CheckAsync(c.Statement, shot, ct).ConfigureAwait(false)).Holds; }
+        catch (Remote.RemoteException) { return null; } // a failed check is "not yet", never "yes"
     }
 
     /// <summary>All text in a region, from the cache unless the eyes saw it change since it was read.</summary>

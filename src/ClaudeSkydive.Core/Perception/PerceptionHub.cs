@@ -115,7 +115,7 @@ public sealed class PerceptionHub
         StableCondition st => now - Max(since, Changes.LastChangeIn(Region(st.Region))) >= TimeSpan.FromMilliseconds(st.Ms)
                               && LastFrameAt >= now - TimeSpan.FromMilliseconds(Math.Max(500, st.Ms)),
         UiCondition ui => EventsAfter(sinceSeq, MaxEvents).Any(ui.Matches),
-        SeenCondition or ControlCondition => false, // answered by the waiter's own looking loop
+        SeenCondition or ControlCondition or LooksCondition => false, // answered by the waiter's own looking loop
         _ => false,
     };
 
@@ -143,11 +143,13 @@ public sealed class PerceptionHub
         CheckWaiters();
         // Text and images are read locally: look again whenever the area changed (at most every 100 ms).
         // Controls are asked of the app every 100 ms, changed pixels or not.
-        var seen = any.Select((c, i) => (c, i)).Where(x => x.c is SeenCondition or ControlCondition).ToList();
+        var seen = any.Select((c, i) => (c, i)).Where(x => x.c is SeenCondition or ControlCondition or LooksCondition).ToList();
         using var looking = CancellationTokenSource.CreateLinkedTokenSource(ct);
         if (seen.Count > 0)
         {
             if (Finder is null && seen.Any(x => x.c is SeenCondition)) throw new GestureException(ErrorCodes.Failed, "this PC has no local sight, so text and image conditions are not available.");
+            if (seen.Any(x => x.c is LooksCondition) && Finder?.Remote is not { CanSee: true })
+                throw new GestureException(ErrorCodes.Failed, "looks conditions need the NVIDIA layer (a key and share_screen in nvidia.json).");
             if (Access is null && seen.Any(x => x.c is ControlCondition)) throw new GestureException(ErrorCodes.Failed, "the accessibility layer is not running, so control conditions are not available.");
             _ = Task.Run(async () =>
             {
@@ -156,6 +158,20 @@ public sealed class PerceptionHub
                 {
                     foreach (var (c, i) in seen)
                     {
+                        if (c is LooksCondition lc)
+                        {
+                            var area = lc.Region is { Length: 4 } lr ? new RectPx(lr[0], lr[1], lr[2], lr[3]) : (Changes.Last?.Source ?? default);
+                            var asked = checkedAt.TryGetValue(i, out var at) ? at : DateTime.MinValue;
+                            if (asked != DateTime.MinValue && (DateTime.UtcNow - asked < TimeSpan.FromMilliseconds(1500) || area.Width > 0 && Changes.LastChangeIn(area) <= asked)) continue;
+                            checkedAt[i] = DateTime.UtcNow;
+                            try
+                            {
+                                if (await Finder!.LooksAsync(lc, looking.Token).ConfigureAwait(false) == true) { w.Done.TrySetResult(i); break; }
+                            }
+                            catch (OperationCanceledException) { return; }
+                            catch (GestureException ex) { w.Done.TrySetException(ex); return; }
+                            continue;
+                        }
                         if (c is ControlCondition cc)
                         {
                             try

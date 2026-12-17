@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Ranks NVIDIA's hosted vision models for each role of the NVIDIA layer on test screens with
+       known answers: dotnet run (project tools/nvidia-probe), then the folder with a.png, b.png and truth.json.
+       Needs NVIDIA_API_KEY. Not part of the shipped tools. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\ClaudeSkydive.Core\ClaudeSkydive.Core.csproj" />
+  </ItemGroup>
+</Project>

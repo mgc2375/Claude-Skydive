@@ -20,6 +20,10 @@ public sealed class LiveServices
     public Sight.Finder? Finder { get; init; }
     /// <summary>The apps' accessibility layer (control names, roles, values), when available.</summary>
     public Access.IAccessibility? Access { get; init; }
+    /// <summary>NVIDIA's hosted vision (describe, locate, check, read), when it has a key and may see the screen.</summary>
+    public Remote.RemoteVision? Remote { get; init; }
+    /// <summary>Screen changes described in words as they happen.</summary>
+    public Remote.Digester? Digester { get; init; }
     /// <summary>Brains working as a team (areas, claims, notes).</summary>
     public TeamBoard Team { get; init; } = new();
     /// <summary>What each brain has been shown, so brains sharing one connection (helper agents) each see their own news.</summary>
@@ -60,8 +64,14 @@ public sealed class LookParams
     public int MaxEvents { get; set; } = 40;
     public string Format { get; set; } = "jpeg";
     public int Quality { get; set; } = 85;
-    /// <summary>auto (default): an image only on the first look or when something changed; always; never.</summary>
+    /// <summary>
+    /// auto (default): an image only on the first look or when something changed - and, with the NVIDIA layer's
+    /// digests on, not even then when the change is already described in words; digest: the same, always preferring words;
+    /// always; never.
+    /// </summary>
     public string Image { get; set; } = "auto";
+    /// <summary>How long a look may wait for the description of the latest change to arrive.</summary>
+    public int DigestWaitMs { get; set; } = 3000;
     /// <summary>The brain looking: finished jobs are reported for this brain only.</summary>
     public string? Brain { get; set; }
     /// <summary>Look at this team area only (its part of the screen, its events): fewer tokens, sharper detail.</summary>
@@ -97,6 +107,8 @@ public sealed class LookResult
     public List<TeamNote> Notes { get; set; } = new();
     /// <summary>The area this look is of, when one was asked for.</summary>
     public Area? Area { get; set; }
+    /// <summary>The NVIDIA layer, when it is set up.</summary>
+    public string? Remote { get; set; }
     /// <summary>One line on the team's progress, when there is a plan.</summary>
     public string? Team { get; set; }
     public long LookMs { get; set; }
@@ -339,6 +351,29 @@ public static class LiveApi
 
         var first = look.LastLook == DateTime.MinValue;
         var since = first ? DateTime.UtcNow : look.LastLook;
+        // Words instead of a picture: when the change since the last look is (or soon will be) described,
+        // the brain reads the digest events and needs no image tokens or image reading time.
+        var digestMode = p.Image?.ToLowerInvariant() switch
+        {
+            "digest" => true,
+            "auto" or null => live.Remote?.Options.DigestInsteadOfImage == true,
+            _ => false,
+        };
+        var described = false;
+        if (digestMode && !first && live.Digester is { } dg && live.Remote is { CanSee: true })
+        {
+            var lastChange = live.Eyes.Changes.LastChangeIn(monitor);
+            if (lastChange > since)
+            {
+                var giveUp = DateTime.UtcNow + TimeSpan.FromMilliseconds(Math.Clamp(p.DigestWaitMs, 0, 10_000));
+                while (dg.CoveredUntil < lastChange && DateTime.UtcNow < giveUp)
+                {
+                    await Task.Delay(50, ct).ConfigureAwait(false);
+                    lastChange = live.Eyes.Changes.LastChangeIn(monitor);
+                }
+                described = dg.CoveredUntil >= lastChange;
+            }
+        }
         var all = live.Eyes.EventsAfter(look.LastEvent, PerceptionHub.MaxEvents);
         var newest = all.Count > 0 ? all[^1].Seq : Math.Max(look.LastEvent, live.Eyes.LatestSeq);
         if (area?.Rect is { } only)
@@ -356,7 +391,7 @@ public static class LiveApi
         {
             "always" => true,
             "never" => false,
-            _ => first || screenChanged,
+            _ => first || screenChanged && !described,
         };
         var image = wantImage
             ? await Task.Run(() => live.Render(plan, format, Math.Clamp(p.Quality, 50, 100)), ct).ConfigureAwait(false)
@@ -368,7 +403,10 @@ public static class LiveApi
         {
             ImageBase64 = image is null ? "" : Convert.ToBase64String(image.Data),
             MimeType = image?.MimeType ?? "",
-            NoImage = image is null ? (p.Image == "never" ? "not asked for" : "nothing on screen changed since your last look; your last image is still current") : null,
+            NoImage = image is null ? (p.Image == "never" ? "not asked for"
+                : described ? "what changed is described in words in the digest events below; look with image always if you need to see it"
+                : "nothing on screen changed since your last look; your last image is still current") : null,
+            Remote = live.Remote?.Status(),
             OthersFinished = allFinished.Count - finished.Count,
             Brain = p.Brain,
             Mapping = plan.Base,
