@@ -1,4 +1,5 @@
 using System.Text.Json.Nodes;
+
 using ClaudeSkydive.Host;
 using ClaudeSkydive.Mac.Native;
 
@@ -73,10 +74,33 @@ internal static class Program
         if (args.Contains("--hide-markers-in-screenshots")) Sd.sd_capture_exclude_self(1);
 
         // Markers, a person at the mouse, and the hotkeys (ctrl+option+shift+P pause, +X stop).
-        arbiter.CursorsChanged += list => Sd.sd_overlay(new JsonArray(list.Select(c => (JsonNode)new JsonObject
+        // Idle hands ("hand N") are hidden: a hand's marker shows only while it acts, has work queued or holds
+        // a button, and for a short linger after, so it does not flicker between steps.
+        var lastBusy = new System.Collections.Concurrent.ConcurrentDictionary<int, DateTime>();
+        IReadOnlyList<CursorInfo> lastList = Array.Empty<CursorInfo>();
+        var linger = TimeSpan.FromSeconds(2);
+        void PushMarkers(IReadOnlyList<CursorInfo> list)
         {
-            ["id"] = c.Id, ["name"] = c.Name, ["color"] = c.Color, ["x"] = c.Position.X, ["y"] = c.Position.Y, ["acting"] = c.Acting,
-        }).ToArray()).ToJsonString());
+            lastList = list;
+            var now = DateTime.UtcNow;
+            var shown = list.Where(c =>
+            {
+                if (!c.Name.StartsWith("hand ", StringComparison.Ordinal)) return true;
+                if (c.Acting || c.Queued > 0 || c.Held != default) { lastBusy[c.Id] = now; return true; }
+                return lastBusy.TryGetValue(c.Id, out var t) && now - t < linger;
+            });
+            Sd.sd_overlay(new JsonArray(shown.Select(c => (JsonNode)new JsonObject
+            {
+                ["id"] = c.Id, ["name"] = c.Name, ["color"] = c.Color, ["x"] = c.Position.X, ["y"] = c.Position.Y, ["acting"] = c.Acting,
+            }).ToArray()).ToJsonString());
+        }
+        arbiter.CursorsChanged += PushMarkers;
+        // Re-check after lingers run out (no cursor event fires when a hand simply goes quiet).
+        using var markerTimer = new System.Threading.Timer(_ =>
+        {
+            var now = DateTime.UtcNow;
+            if (lastBusy.Values.Any(t => now - t >= linger && now - t < linger + TimeSpan.FromSeconds(1))) PushMarkers(lastList);
+        }, null, 500, 500);
         _tap = what =>
         {
             if (what == 1) arbiter.NotifyHumanInput();
