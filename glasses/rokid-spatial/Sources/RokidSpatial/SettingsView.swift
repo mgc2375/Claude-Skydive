@@ -17,6 +17,7 @@ struct SettingsView: View {
     private enum Tab: String, CaseIterable, Identifiable {
         case screen = "Screen"
         case comfort = "Comfort"
+        case anchors = "Anchors"
         case tuning = "Tuning"
         var id: String { rawValue }
     }
@@ -40,6 +41,7 @@ struct SettingsView: View {
                     switch tab {
                     case .screen: screenTab
                     case .comfort: comfortTab
+                    case .anchors: anchorsTab
                     case .tuning: tuningTab
                     }
                 }
@@ -372,10 +374,93 @@ struct SettingsView: View {
                     ⌃⌥Esc stop · ⌃⌥R centre · ⌃⌥C calibrate
                     ⌃⌥M mode (Follow → Smooth → Anchored)
                     ⌃⌥- ⌃⌥= distance · ⌃⌥[ ⌃⌥] size · ⌃⌥↑ ⌃⌥↓ height
+                    ⌃⌥A save spot · ⌃⌥N next spot
+                    ⌃⌥P pin window · ⌃⌥U unpin looked-at
                     """)
                     .font(.system(.caption2, design: .monospaced))
                     .foregroundStyle(.secondary)
             }
+        }
+    }
+
+    // MARK: Anchors
+
+    private var anchorsTab: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            labelled("Webcam head tracking") {
+                Toggle("Lock to the room with the Mac's camera", isOn: $controller.headTracking)
+                    .font(.caption)
+                Text(controller.headStatus)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text("Run  skydived --head-track  (or --gestures-send … --gaze). Your face in view fixes the drift and makes anchors stay put across sessions; moving your head gives parallax.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if controller.headTracking {
+                slider("Parallax", value: $controller.parallax, range: 0...1, unit: "", format: "%.2f")
+                slider("Camera field of view", value: $controller.cameraFOV, range: 40...100, unit: "°", format: "%.0f")
+                slider("Face width (sets the depth scale)", value: $controller.faceWidth, range: 0.10...0.24, unit: " m", format: "%.2f")
+                Button("Re-learn the webcam") { controller.relearnHeadTracking() }
+                    .font(.caption)
+            }
+
+            Divider()
+
+            HStack {
+                Button(controller.holoMode ? "Save holo placement" : "Save spot") { controller.saveAnchor() }
+                Button("Next spot") { controller.nextAnchor() }
+                Button("Pin window") { controller.pinWindow() }
+                Button("Unpin") { controller.unpinLookedAt() }
+            }
+            .font(.caption)
+            .disabled(!controller.isRunning)
+            if !controller.anchorNote.isEmpty {
+                Text(controller.anchorNote)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if controller.anchorList.isEmpty {
+                Text("No anchors yet. Put the screen where you like it and press Save spot (⌃⌥A). Pin window (⌃⌥P) pins the app you last clicked where you are looking.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            ForEach(controller.anchorList) { anchor in
+                HStack(spacing: 6) {
+                    Image(systemName: Self.symbol(anchor.kind))
+                        .foregroundStyle(controller.currentAnchorID == anchor.id ? Color.accentColor : .secondary)
+                        .frame(width: 16)
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(anchor.name).font(.caption).lineLimit(1)
+                        Text(String(format: "%+.0f° · %.1f m%@", anchor.placement.yaw * 180 / .pi, anchor.placement.distance,
+                                    anchor.cameraFrame ? " · webcam" : " · IMU"))
+                            .font(.system(.caption2, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if anchor.isScreen {
+                        Button("Go") { controller.goTo(anchor) }
+                            .font(.caption)
+                            .disabled(!controller.isRunning)
+                    }
+                    Button { controller.deleteAnchor(anchor.id) } label: { Image(systemName: "trash") }
+                        .buttonStyle(.borderless)
+                        .font(.caption)
+                }
+            }
+        }
+    }
+
+    private static func symbol(_ kind: SpatialAnchor.Kind) -> String {
+        switch kind {
+        case .screen: return "rectangle.on.rectangle"
+        case .window: return "pin"
+        case .holo: return "cube"
         }
     }
 

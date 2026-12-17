@@ -63,6 +63,8 @@ internal static unsafe class Sd
     [DllImport(Lib)] public static extern int sd_camera_access(int request);
     [DllImport(Lib)] public static extern int sd_camera_start(int width, int height, FrameCallback cb);
     [DllImport(Lib)] public static extern void sd_camera_stop();
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] public delegate void FaceCallback(float cx, float cy, float w, float h, float yaw, float pitch, float roll, float confidence);
+    [DllImport(Lib)] public static extern void sd_face_track(FaceCallback? cb);
     [DllImport(Lib)] public static extern void sd_test_window();
     [DllImport(Lib)] private static extern IntPtr sd_test_state();
 

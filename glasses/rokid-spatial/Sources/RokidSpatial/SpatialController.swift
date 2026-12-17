@@ -86,6 +86,30 @@ final class SpatialController: ObservableObject {
     private var holo: HoloRenderer?
     private let holoClient = HoloClient()
 
+    // MARK: Anchors and webcam head tracking
+
+    /// Named places for the screen, pinned windows and the holo model, saved
+    /// on this Mac (~/Library/Application Support/RokidSpatial/anchors.json).
+    let anchorStore = AnchorStore()
+    @Published private(set) var anchorList: [SpatialAnchor] = []
+    @Published private(set) var currentAnchorID: UUID?
+    @Published private(set) var headStatus = "Head tracking: waiting for the webcam"
+    @Published private(set) var anchorNote = ""
+    /// The Mac webcam (via Claude-Skydive) locks the world to the room and
+    /// adds parallax. Off: the IMU alone, as before.
+    @Published var headTracking = true {
+        didSet { headTracker.enabled = headTracking; persist(headTracking, "headTracking") }
+    }
+    /// 0 = rotation only, 1 = true-to-life head-movement parallax.
+    @Published var parallax: Float = 0.5 { didSet { renderer?.parallax = parallax; persist(parallax, "parallax") } }
+    @Published var cameraFOV: Float = 65 { didSet { pushOptics(); persist(cameraFOV, "cameraFOV") } }
+    @Published var faceWidth: Float = 0.16 { didSet { pushOptics(); persist(faceWidth, "faceWidth") } }
+    let headTracker = HeadTracker(savedSign: UserDefaults.standard.object(forKey: "visionYawSign") as? Float)
+    private var pinCaptures: [UUID: ScreenCapture] = [:]
+    /// The last app other than this one to be frontmost: what "pin window" pins.
+    private var lastOtherApp: NSRunningApplication?
+    private var headStatusTimer: Timer?
+
     /// Fixed for a session at Start.
     private(set) var sessionRemote = false
     private var gazeLink: GazeLink?
@@ -478,6 +502,17 @@ final class SpatialController: ObservableObject {
         screen.motionLock = motionLock
         screen.smoothFollowSpeed = glideSpeed
 
+        if d.object(forKey: "headTracking") != nil { headTracking = d.bool(forKey: "headTracking") }
+        load("parallax", into: &parallax)
+        // First tuning was too twitchy: halve a parallax left at the old default.
+        if !d.bool(forKey: "headTuning2") {
+            if parallax >= 0.999 { parallax = 0.5 }
+            d.set(true, forKey: "headTuning2")
+        }
+        load("cameraFOV", into: &cameraFOV)
+        load("faceWidth", into: &faceWidth)
+        setUpHeadTracking()
+
         // Sleep/wake: willSleep is delivered on the main queue before the
         // machine actually sleeps, so the teardown starts while everything
         // is still awake to be torn down.
@@ -742,6 +777,7 @@ final class SpatialController: ObservableObject {
         self.renderer = renderer
         pushAxisLocks()
         attachHolo(to: renderer)
+        attachHeadTracking(to: renderer)
         if sessionRemote {
             // Pinned in the room, curved, no hard edge: you look across the
             // PC's screen by turning your head, and it hangs in space.
@@ -832,11 +868,12 @@ final class SpatialController: ObservableObject {
             reason: "Realtime XR rendering")
         isRunning = true
         isStarting = false
+        startPins()
         if sessionRemote {
             // Pin the screen straight ahead once the fusion has settled.
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
                 guard let self, self.isRunning, self.sessionRemote else { return }
-                self.screen.recenter(head: self.filter.relativeOrientation)
+                self.placeScreenAhead()
             }
         }
         // Report what is actually being captured.
@@ -1194,6 +1231,9 @@ final class SpatialController: ObservableObject {
         window = nil
         renderer?.gazeSink = nil
         renderer?.aimPosition = nil
+        stopPins()
+        renderer?.worldCorrection = nil
+        renderer?.eyePosition = nil
         if holoMode { holoClient.send(["t": "holo", "on": false]) }
         holoMode = false
         renderer?.holoActive = false
@@ -1808,8 +1848,12 @@ final class SpatialController: ObservableObject {
     // MARK: Actions, also reachable via hotkeys
 
     func recenter() {
+        // With the webcam locked on, re-centring resets the IMU's reference
+        // but not the world: the camera frame stays put, and so do anchors.
+        let before = filter.relativeOrientation
         filter.recenter()
-        screen.recenter(head: filter.relativeOrientation)
+        headTracker.rebase(before: before, after: filter.relativeOrientation)
+        placeScreenAhead()
         if holoMode { holo?.replace() }
     }
 
@@ -1840,7 +1884,7 @@ final class SpatialController: ObservableObject {
         case .smoothFollow: .anchored
         case .anchored: .follow
         }
-        if mode == .anchored { screen.recenter(head: filter.relativeOrientation) }
+        if mode == .anchored { placeScreenAhead() }
     }
 
     func nudgeDistance(_ delta: Float) { distance += delta }
@@ -1854,5 +1898,231 @@ final class SpatialController: ObservableObject {
     func fitForSharpness() {
         guard pixelScale > 0.01 else { return }
         diagonal = diagonal / pixelScale
+    }
+}
+
+// MARK: - Anchors and webcam head tracking
+
+extension SpatialController {
+    private func setUpHeadTracking() {
+        headTracker.enabled = headTracking
+        pushOptics()
+        headTracker.imuHead = { [filter] in filter.relativeOrientation }
+        // The world turns onto the camera's frame the moment the lock first
+        // engages: carry the screen with it so nothing moves in view.
+        headTracker.onLocked = { [weak self] correction in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.screen.recenter(head: (correction * self.screen.anchor).normalized)
+                self.renderer?.screenOrigin = nil
+                self.pushPins()
+            }
+        }
+        headTracker.onSignLearned = { sign in
+            DispatchQueue.main.async { UserDefaults.standard.set(sign, forKey: "visionYawSign") }
+        }
+        headTracker.start()
+        anchorList = anchorStore.anchors
+        if let error = anchorStore.lastError { anchorNote = error }
+        headStatusTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let text = self.headTracker.status
+                if text != self.headStatus { self.headStatus = text }
+            }
+        }
+        lastOtherApp = NSWorkspace.shared.frontmostApplication.flatMap { $0 == .current ? nil : $0 }
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+        ) { [weak self] note in
+            guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+                  app != .current else { return }
+            MainActor.assumeIsolated { self?.lastOtherApp = app }
+        }
+    }
+
+    private func pushOptics() { headTracker.setOptics(fov: cameraFOV, faceWidth: faceWidth) }
+
+    private func attachHeadTracking(to renderer: Renderer) {
+        let tracker = headTracker
+        renderer.worldCorrection = { tracker.correction }
+        renderer.eyePosition = { tracker.eye }
+        renderer.parallax = parallax
+        renderer.screenOrigin = tracker.eye
+        let store = anchorStore
+        holo?.savedPlacement = { title in
+            guard let anchor = store.holo(for: title), let placement = anchor.holo else { return nil }
+            return (placement, anchor.cameraFrame)
+        }
+    }
+
+    /// The head pose in the world: the IMU's, turned onto the webcam's frame.
+    var worldHead: simd_quatf { (headTracker.correction * filter.relativeOrientation).normalized }
+
+    private var eye: SIMD3<Float> { headTracker.eye ?? .zero }
+    private var eyeIfTracking: SIMD3<Float>? { headTracker.eye }
+
+    /// Put the screen straight ahead of where the head points now.
+    private func placeScreenAhead() {
+        screen.recenter(head: worldHead)
+        renderer?.screenOrigin = eyeIfTracking
+        currentAnchorID = nil
+    }
+
+    private func refreshAnchors() { anchorList = anchorStore.anchors; anchorNote = anchorStore.lastError ?? anchorNote }
+
+    private func note(_ text: String) {
+        anchorNote = text
+        Self.appendLog("anchors: \(text)")
+    }
+
+    // MARK: Screen spots
+
+    /// ⌃⌥A: save where the screen is now (or the holo model, in holo mode).
+    func saveAnchor() {
+        if holoMode { saveHoloAnchor(); return }
+        let placement = AnchorPlacement(rotation: screen.anchor, distance: distance, height: height,
+                                        diagonal: diagonal, curved: curved, origin: renderer?.screenOrigin ?? eye)
+        // An origin is only meaningful while the webcam is locked on.
+        let anchor = SpatialAnchor(name: anchorStore.freshName("Spot"), kind: .screen, placement: placement,
+                                   cameraFrame: headTracker.isLocked)
+        anchorStore.put(anchor)
+        currentAnchorID = anchor.id
+        refreshAnchors()
+        note("saved \(anchor.name)\(anchor.cameraFrame ? " (webcam-locked: stays put across sessions)" : " (IMU only: re-centre facing the same way to get it back)")")
+    }
+
+    /// Move the screen to a saved spot.
+    func goTo(_ anchor: SpatialAnchor) {
+        switch anchor.kind {
+        case .screen:
+            let p = anchor.placement
+            if mode != .anchored { mode = .anchored }
+            distance = p.distance
+            diagonal = p.diagonal
+            height = p.height
+            curved = p.curved
+            screen.recenter(head: p.rotation)
+            renderer?.screenOrigin = anchor.cameraFrame ? p.origin : nil
+            currentAnchorID = anchor.id
+            note("screen at \(anchor.name)")
+        case .holo:
+            if holoMode { holo?.replace() }
+        case .window:
+            break
+        }
+    }
+
+    /// ⌃⌥N: the next saved screen spot.
+    func nextAnchor() {
+        guard let next = anchorStore.nextScreen(after: currentAnchorID) else { note("no screen spots saved yet — ⌃⌥A saves one"); return }
+        goTo(next)
+    }
+
+    func deleteAnchor(_ id: UUID) {
+        if pinCaptures[id] != nil { stopPin(id) }
+        anchorStore.remove(id)
+        if currentAnchorID == id { currentAnchorID = nil }
+        pushPins()
+        refreshAnchors()
+    }
+
+    func renameAnchor(_ id: UUID, to name: String) {
+        anchorStore.rename(id, to: name)
+        refreshAnchors()
+    }
+
+    // MARK: Pinned windows
+
+    /// ⌃⌥P: pin the last app you used (its biggest window) where you are looking.
+    func pinWindow() {
+        guard let app = lastOtherApp, let name = app.localizedName else { note("click the window you want first, then ⌃⌥P"); return }
+        let rotation = worldHead
+        let origin = eye
+        let distanceNow = min(distance, 2.0)
+        Task { @MainActor in
+            let window = try? await ScreenCapture.findWindow(appName: name)
+            guard let window else { self.note("\(name) has no window to pin"); return }
+            let title = window.title.flatMap { $0.isEmpty ? nil : $0 }
+            let placement = AnchorPlacement(rotation: rotation, distance: distanceNow, diagonal: 0.8 * distanceNow / 2,
+                                            origin: origin)
+            let anchor = SpatialAnchor(name: title.map { "\(name) — \($0)" } ?? name,
+                                       kind: .window(app: name, title: title), placement: placement,
+                                       cameraFrame: self.headTracker.isLocked)
+            self.anchorStore.put(anchor)
+            self.refreshAnchors()
+            self.pushPins()
+            if self.isRunning { await self.startPin(anchor) }
+            self.note("pinned \(anchor.name)")
+        }
+    }
+
+    /// ⌃⌥U: unpin the window you are looking at.
+    func unpinLookedAt() {
+        let head = worldHead, from = eye
+        let best = anchorStore.windows
+            .map { ($0, $0.placement.angle(from: from, looking: head)) }
+            .min { $0.1 < $1.1 }
+        guard let (anchor, angle) = best, angle < 0.35 else { note("look at a pinned window, then ⌃⌥U"); return }
+        deleteAnchor(anchor.id)
+        note("unpinned \(anchor.name)")
+    }
+
+    private func pushPins() {
+        renderer?.pins = anchorStore.windows.map { Renderer.Pin(id: $0.id, placement: $0.placement, fixed: $0.cameraFrame) }
+    }
+
+    private func startPins() {
+        pushPins()
+        for anchor in anchorStore.windows { Task { @MainActor in await self.startPin(anchor) } }
+    }
+
+    private func startPin(_ anchor: SpatialAnchor) async {
+        guard case .window(let app, let title) = anchor.kind, pinCaptures[anchor.id] == nil, let renderer else { return }
+        let capture = ScreenCapture()
+        let id = anchor.id
+        capture.onFrame = { [weak renderer] frame in renderer?.submitPin(id, frame: frame) }
+        capture.onStop = { error in Self.appendLog("pin \(anchor.name): capture stopped: \(error.localizedDescription)") }
+        pinCaptures[id] = capture
+        do {
+            // A window narrowed by its title, falling back to the app's biggest.
+            do { try await capture.startWindow(appName: app, titleContains: title, frameRate: sideCaptureRate, maxWidth: 1920) }
+            catch { try await capture.startWindow(appName: app, frameRate: sideCaptureRate, maxWidth: 1920) }
+        } catch {
+            pinCaptures[id] = nil
+            note("\(anchor.name): window not found — open it and Start again")
+        }
+    }
+
+    private func stopPin(_ id: UUID) {
+        if let capture = pinCaptures.removeValue(forKey: id) { Task { await capture.stop() } }
+        renderer?.dropPin(id)
+    }
+
+    private func stopPins() {
+        for id in Array(pinCaptures.keys) { stopPin(id) }
+        renderer?.pins = []
+    }
+
+    // MARK: Holo
+
+    private func saveHoloAnchor() {
+        guard let holo, let placement = holo.currentPlacement else { note("holo: nothing placed yet"); return }
+        let title = holo.model.title
+        guard !title.isEmpty else { note("holo: the model has no name yet — wait for it to arrive"); return }
+        let anchor = SpatialAnchor(name: "Holo — \(title)", kind: .holo(model: title),
+                                   placement: AnchorPlacement(yaw: placement.heading, distance: placement.distance,
+                                                              origin: placement.origin),
+                                   holo: placement, cameraFrame: headTracker.isLocked)
+        anchorStore.put(anchor)
+        refreshAnchors()
+        note("saved where the \(title) model sits; it comes back there next time")
+    }
+
+    /// Forget the learned webcam yaw direction (if the camera was moved or swapped).
+    func relearnHeadTracking() {
+        headTracker.forgetSign()
+        UserDefaults.standard.removeObject(forKey: "visionYawSign")
+        note("head tracking: turn your head left and right once to re-learn the webcam")
     }
 }

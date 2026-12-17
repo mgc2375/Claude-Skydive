@@ -174,13 +174,27 @@ final class HoloRenderer: @unchecked Sendable {
         gestureLock.lock(); pendingGestures.append(contentsOf: gestures); gestureLock.unlock()
     }
 
-    /// Put the model straight ahead again at its starting size.
+    /// Put the model straight ahead again at its starting size — or, when a
+    /// holo anchor is saved for this model, where that anchor says.
     func replace() { gestureLock.lock(); needsPlacement = true; gestureLock.unlock() }
+
+    /// A saved holo anchor for a model title, if any (holo anchors).
+    /// `fixed`: saved while the webcam was locked, so its origin is real.
+    var savedPlacement: ((String) -> (HoloPlacement, fixed: Bool)?)?
+    /// Where the eyes were when the model was placed, world frame.
+    private var origin: SIMD3<Float>?
+    private let poseLock = NSLock()
+    private var lastPose: (HoloPose, SIMD3<Float>?)?
+    /// The pose as last drawn, and its origin — for saving a holo anchor.
+    var currentPlacement: HoloPlacement? {
+        poseLock.lock(); defer { poseLock.unlock() }
+        return lastPose.map { HoloPlacement($0.0, origin: $0.1 ?? .zero) }
+    }
 
     var hasSomethingToShow: Bool { model.hasGeometry }
 
     /// Draw the hologram into `target` (the drawable's texture). Returns false if there is nothing to draw yet.
-    func draw(commandBuffer: MTLCommandBuffer, target: MTLTexture, head: simd_quatf, dim: Float) -> Bool {
+    func draw(commandBuffer: MTLCommandBuffer, target: MTLTexture, head: simd_quatf, dim: Float, eye: SIMD3<Float>? = nil) -> Bool {
         rebuildIfNeeded()
         buildLock.lock(); let built = self.built; buildLock.unlock()
         guard let built else { return false }
@@ -193,7 +207,13 @@ final class HoloRenderer: @unchecked Sendable {
         needsPlacement = false
         gestureLock.unlock()
         if place {
-            pose.place(head: head, lo: model.lo, hi: model.hi)
+            if let (saved, fixed) = savedPlacement?(model.title) {
+                pose = saved.pose
+                origin = fixed ? saved.origin : eye
+            } else {
+                pose.place(head: head, lo: model.lo, hi: model.hi)
+                origin = eye
+            }
             placedGeneration = built.generation
         }
         var tapped = false
@@ -225,15 +245,19 @@ final class HoloRenderer: @unchecked Sendable {
         let projection = simd_float4x4.perspective(fovYRadians: 2 * atan(verticalTangent), aspect: aspect, near: 0.02, far: 100)
         let centre = (model.lo + model.hi) / 2
         let modelMatrix = pose.modelMatrix(centre: centre)
-        let view = simd_float4x4(head.inverse.normalized)
+        poseLock.lock(); lastPose = (pose, origin); poseLock.unlock()
+        // Parallax: the model stays where it was placed while the eyes move.
+        if origin == nil, let eye { origin = eye }   // the webcam came in after placement
+        let eyeOffset = eye.map { $0 - (origin ?? $0) } ?? .zero
+        let view = simd_float4x4(head.inverse.normalized) * simd_float4x4(translation: -eyeOffset)
         let sectionZ = pose.sectionZ(lo: model.lo, hi: model.hi)
 
         // What the line of sight touches: picked off this thread, a frame or two behind.
         let inverse = modelMatrix.inverse
-        let eye = inverse * SIMD4<Float>(0, 0, 0, 1)
+        let eyeInModel = inverse * SIMD4<Float>(eyeOffset, 1)
         let dirWorld = head.act(SIMD3<Float>(0, 0, -1))
         let dir = simd_normalize((inverse * SIMD4(dirWorld, 0)).xyz)
-        requestPick(origin: SIMD3(eye.x, eye.y, eye.z) / eye.w, direction: dir, sectionZ: sectionZ)
+        requestPick(origin: SIMD3(eyeInModel.x, eyeInModel.y, eyeInModel.z) / eyeInModel.w, direction: dir, sectionZ: sectionZ)
         pickLock.lock(); let hover = hovered; pickLock.unlock()
         if tapped {
             onPick?(hover)

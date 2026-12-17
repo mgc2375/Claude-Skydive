@@ -148,6 +148,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hotkeys.register(keyCode: kVK_DownArrow, label: "Screen down") { [controller] in
             Task { @MainActor in controller.nudgeHeight(-0.05) }
         }
+        hotkeys.register(keyCode: kVK_ANSI_A, label: "Save spot / holo placement") { [controller] in
+            Task { @MainActor in controller.saveAnchor() }
+        }
+        hotkeys.register(keyCode: kVK_ANSI_N, label: "Next spot") { [controller] in
+            Task { @MainActor in controller.nextAnchor() }
+        }
+        hotkeys.register(keyCode: kVK_ANSI_P, label: "Pin window") { [controller] in
+            Task { @MainActor in controller.pinWindow() }
+        }
+        hotkeys.register(keyCode: kVK_ANSI_U, label: "Unpin looked-at window") { [controller] in
+            Task { @MainActor in controller.unpinLookedAt() }
+        }
         hotkeys.start()
     }
 

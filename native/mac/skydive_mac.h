@@ -90,6 +90,12 @@ SD_API int sd_camera_access(int request);
 typedef void (*sd_frame_cb)(const uint8_t *bgra, int width, int height, int stride);
 SD_API int sd_camera_start(int width, int height, sd_frame_cb cb);
 SD_API void sd_camera_stop(void);
+/// Head tracking on the same camera frames (Apple Vision face rectangles, revision 3). For the
+/// biggest face: centre and size as fractions of the image (top-left origin), yaw/pitch/roll in
+/// radians (NAN when unknown) and confidence; cx < 0 when no face is seen. NULL stops it. The frame
+/// callback of sd_camera_start may be NULL when only the head is wanted.
+typedef void (*sd_face_cb)(float cx, float cy, float w, float h, float yaw, float pitch, float roll, float confidence);
+SD_API void sd_face_track(sd_face_cb cb);
 
 // ---- self test
 SD_API void sd_test_window(void);

@@ -11,6 +11,8 @@
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <AVFoundation/AVFoundation.h>
 #include <dlfcn.h>
+#include <math.h>
+#include <stdatomic.h>
 #include <IOKit/IOKitLib.h>
 #include <IOKit/hid/IOHIDManager.h>
 #include "skydive_mac.h"
@@ -1103,6 +1105,29 @@ SD_API void sd_laser(const char *frameJson) {
 
 // ============================================================== the camera
 
+static _Atomic(sd_face_cb) g_faceCb;
+
+SD_API void sd_face_track(sd_face_cb cb) { g_faceCb = cb; }
+
+// The biggest face in the frame, through Vision. Revision 3 gives continuous yaw, pitch and roll.
+static void sd_face_once(CVPixelBufferRef px, sd_face_cb cb) {
+    @autoreleasepool {
+        VNDetectFaceRectanglesRequest *req = [VNDetectFaceRectanglesRequest new];
+        req.revision = VNDetectFaceRectanglesRequestRevision3;
+        VNImageRequestHandler *handler = [[VNImageRequestHandler alloc] initWithCVPixelBuffer:px options:@{}];
+        if (![handler performRequests:@[req] error:nil]) return;
+        VNFaceObservation *best = nil;
+        for (VNFaceObservation *o in req.results)
+            if (!best || o.boundingBox.size.width > best.boundingBox.size.width) best = o;
+        if (!best) { cb(-1, -1, 0, 0, NAN, NAN, NAN, 0); return; }
+        CGRect b = best.boundingBox; // normalised, bottom-left origin
+        cb((float)(b.origin.x + b.size.width / 2), (float)(1 - (b.origin.y + b.size.height / 2)),
+           (float)b.size.width, (float)b.size.height,
+           best.yaw ? best.yaw.floatValue : NAN, best.pitch ? best.pitch.floatValue : NAN,
+           best.roll ? best.roll.floatValue : NAN, best.confidence);
+    }
+}
+
 @interface SDCamera : NSObject <AVCaptureVideoDataOutputSampleBufferDelegate>
 @property(nonatomic) sd_frame_cb cb;
 @end
@@ -1110,7 +1135,10 @@ SD_API void sd_laser(const char *frameJson) {
 @implementation SDCamera
 - (void)captureOutput:(AVCaptureOutput *)output didOutputSampleBuffer:(CMSampleBufferRef)sample fromConnection:(AVCaptureConnection *)connection {
     CVImageBufferRef px = CMSampleBufferGetImageBuffer(sample);
-    if (!px || !self.cb) return;
+    if (!px) return;
+    sd_face_cb face = g_faceCb;
+    if (face) sd_face_once(px, face);
+    if (!self.cb) return;
     CVPixelBufferLockBaseAddress(px, kCVPixelBufferLock_ReadOnly);
     self.cb((const uint8_t *)CVPixelBufferGetBaseAddress(px), (int)CVPixelBufferGetWidth(px), (int)CVPixelBufferGetHeight(px), (int)CVPixelBufferGetBytesPerRow(px));
     CVPixelBufferUnlockBaseAddress(px, kCVPixelBufferLock_ReadOnly);
@@ -1158,6 +1186,7 @@ SD_API int sd_camera_start(int width, int height, sd_frame_cb cb) {
 }
 
 SD_API void sd_camera_stop(void) {
+    g_faceCb = NULL;
     [g_session stopRunning];
     g_session = nil;
     g_camera = nil;

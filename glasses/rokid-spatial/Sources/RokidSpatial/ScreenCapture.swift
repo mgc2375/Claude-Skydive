@@ -66,15 +66,17 @@ final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     private var startedAppName: String?
 
     /// The biggest normal window of the app whose name contains `appName`.
-    static func findWindow(appName: String) async throws -> SCWindow? {
+    static func findWindow(appName: String, titleContains: String? = nil) async throws -> SCWindow? {
         let content = try await SCShareableContent.excludingDesktopWindows(
             true, onScreenWindowsOnly: false)
         let needle = appName.lowercased()
+        let titleNeedle = titleContains?.lowercased() ?? ""
         return content.windows
             .filter {
                 $0.windowLayer == 0
                 && $0.frame.width >= 320 && $0.frame.height >= 200
                 && ($0.owningApplication?.applicationName.lowercased().contains(needle) ?? false)
+                && (titleNeedle.isEmpty || ($0.title?.lowercased().contains(titleNeedle) ?? false))
             }
             .max { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height }
     }
@@ -82,8 +84,8 @@ final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     /// Capture one app's window on its own — the remote PC, nothing else of
     /// the Mac. A desktop-independent window filter keeps delivering the
     /// window's content even while it sits under the overlay.
-    func startWindow(appName: String, frameRate: Int, maxWidth: Int = 3008) async throws {
-        guard let window = try await Self.findWindow(appName: appName) else {
+    func startWindow(appName: String, titleContains: String? = nil, frameRate: Int, maxWidth: Int = 3008) async throws {
+        guard let window = try await Self.findWindow(appName: appName, titleContains: titleContains) else {
             throw CaptureError.windowNotFound(appName)
         }
         let filter = SCContentFilter(desktopIndependentWindow: window)

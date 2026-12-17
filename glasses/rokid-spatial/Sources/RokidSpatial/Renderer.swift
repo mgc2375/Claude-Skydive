@@ -337,6 +337,74 @@ final class Renderer: NSObject, MTKViewDelegate {
     var feather: Float = 0
     /// Holo mode: the Revit model drawn in place of the screen, once it has arrived.
     var holo: HoloRenderer?
+
+    // MARK: Webcam head tracking and anchors
+
+    /// The world rotation put in front of every IMU pose: the webcam's yaw
+    /// lock (HeadTracker). Identity, or nil, means the IMU alone.
+    var worldCorrection: (() -> simd_quatf)?
+    /// Where the eyes are in the world (the webcam's frame), metres; nil
+    /// without head tracking. Gives parallax around anything fixed in the room.
+    var eyePosition: (() -> SIMD3<Float>?)?
+    /// Parallax strength, 0 (rotation only, as before) to 1 (true to life).
+    var parallax: Float = 1
+    private let anchorLock = NSLock()
+    private var screenOriginValue: SIMD3<Float>?
+    /// Where the eyes were when the anchored screen was placed; nil = take
+    /// the eyes' position the first time head tracking has one, so the
+    /// screen never jumps when the webcam comes in.
+    var screenOrigin: SIMD3<Float>? {
+        get { anchorLock.lock(); defer { anchorLock.unlock() }; return screenOriginValue }
+        set { anchorLock.lock(); screenOriginValue = newValue; anchorLock.unlock() }
+    }
+    /// `fixed`: placed while the webcam was locked, so its origin is real and
+    /// it gets parallax; otherwise it is drawn around the eyes, as before.
+    struct Pin { let id: UUID; var placement: AnchorPlacement; var fixed: Bool }
+    private var pinsValue: [Pin] = []
+    /// App windows pinned in the room, each with its own capture.
+    var pins: [Pin] {
+        get { anchorLock.lock(); defer { anchorLock.unlock() }; return pinsValue }
+        set { anchorLock.lock(); pinsValue = newValue; anchorLock.unlock() }
+    }
+    private var pendingPinFrames: [UUID: CVPixelBuffer] = [:]
+    private var pinTextures: [UUID: CVMetalTexture] = [:]
+
+    func submitPin(_ id: UUID, frame: CVPixelBuffer) {
+        frameLock.lock(); pendingPinFrames[id] = frame; frameLock.unlock()
+    }
+
+    func dropPin(_ id: UUID) {
+        frameLock.lock(); pendingPinFrames[id] = nil; frameLock.unlock()
+        pinTextures[id] = nil
+    }
+
+    private func preparePinTexture(_ id: UUID) -> MTLTexture? {
+        frameLock.lock()
+        let frame = pendingPinFrames.removeValue(forKey: id)
+        frameLock.unlock()
+        let previous = pinTextures[id].flatMap { CVMetalTextureGetTexture($0) }
+        guard let frame, let textureCache else { return previous }
+        var wrapped: CVMetalTexture?
+        let status = CVMetalTextureCacheCreateTextureFromImage(
+            kCFAllocatorDefault, textureCache, frame, nil,
+            linearLight ? .bgra8Unorm_srgb : .bgra8Unorm,
+            CVPixelBufferGetWidth(frame), CVPixelBufferGetHeight(frame), 0, &wrapped)
+        guard status == kCVReturnSuccess, let wrapped, let texture = CVMetalTextureGetTexture(wrapped) else { return previous }
+        pinTextures[id] = wrapped
+        return texture
+    }
+
+    /// The four corners of a pinned window, world space, as a triangle strip
+    /// of (position, uv) pairs.
+    private static func pinVertices(_ p: AnchorPlacement, aspect: Float) -> [SIMD4<Float>] {
+        let h = p.diagonal / (1 + aspect * aspect).squareRoot(), w = h * aspect
+        let r = p.rotation
+        return [(Float(0), Float(1)), (1, 1), (0, 0), (1, 0)].flatMap { (u, v) -> [SIMD4<Float>] in
+            let local = SIMD3<Float>((u - 0.5) * w, (0.5 - v) * h + p.height, -p.distance)
+            let world = p.origin + r.act(local)
+            return [SIMD4(world, 1), SIMD4(u, v, 0, 0)]
+        }
+    }
     var holoActive = false
     /// Receives, once a frame, where the line of sight meets the main
     /// screen (0…1 across what is shown), or nil when it points away.
@@ -733,6 +801,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         statsLock.unlock()
 
         var head = filter.predictedRelativeOrientation(lookAhead: lookAhead)
+        if let correction = worldCorrection?() { head = (correction * head).normalized }
+        let eye = eyePosition?().map { $0 * parallax }
         if steady > 0.0005, dt > 0, dt < 0.5, let previous = steadyHead {
             head = simd_slerp(previous, head, min(1, dt / steady)).normalized
         }
@@ -754,7 +824,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         // its first pieces arrive the screen stays up, so there is never a
         // blank view.
         if holoActive, let holo,
-           holo.draw(commandBuffer: commandBuffer, target: drawable.texture, head: head, dim: 1) {
+           holo.draw(commandBuffer: commandBuffer, target: drawable.texture, head: head, dim: 1, eye: eye) {
             commandBuffer.present(drawable)
             commandBuffer.commit()
             prevRenderHead = head
@@ -930,7 +1000,14 @@ final class Renderer: NSObject, MTKViewDelegate {
                 }
             }
 
-            let view = screen.viewMatrix(head: head)
+            // Parallax: an anchored screen stays where it was placed while
+            // the eyes move; a following one moves with them.
+            var view = screen.viewMatrix(head: head)
+            if screen.mode == .anchored, let eye {
+                let origin: SIMD3<Float>
+                if let o = screenOrigin { origin = o * parallax } else { screenOrigin = eye / max(parallax, 1e-3); origin = eye }
+                view = view * simd_float4x4(translation: origin - eye)
+            }
             var uniforms = projection * view * model
             encoder.setVertexBytes(&uniforms,
                                    length: MemoryLayout<simd_float4x4>.size,
@@ -955,6 +1032,27 @@ final class Renderer: NSObject, MTKViewDelegate {
                 encoder.setFragmentTexture(side.texture, index: 0)
                 encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0,
                                        vertexCount: Self.meshVertexCount)
+            }
+
+            // Pinned windows: flat, world-fixed, each from its own capture.
+            let pinList = pins
+            if !pinList.isEmpty {
+                var pinView = screen.viewMatrix(head: head)
+                if let eye { pinView = pinView * simd_float4x4(translation: -eye) }
+                encoder.setRenderPipelineState(crisp ? crispPipelines[fb] : pipelines[fb])
+                for pin in pinList {
+                    guard let pinTexture = preparePinTexture(pin.id) else { continue }
+                    var placement = pin.placement
+                    if pin.fixed, eye != nil { placement.origin *= parallax } else { placement.origin = eye ?? .zero }
+                    let vertices = Self.pinVertices(placement, aspect: Float(pinTexture.width) / Float(max(pinTexture.height, 1)))
+                    var pinUniforms = projection * pinView
+                    encoder.setVertexBytes(&pinUniforms, length: MemoryLayout<simd_float4x4>.size, index: 1)
+                    encoder.setVertexBytes(vertices, length: MemoryLayout<SIMD4<Float>>.stride * vertices.count, index: 0)
+                    encoder.setFragmentTexture(pinTexture, index: 0)
+                    encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+                }
+                // The cursor and aim dot below sit on the main screen again.
+                encoder.setVertexBytes(&uniforms, length: MemoryLayout<simd_float4x4>.size, index: 1)
             }
 
             if let cursorVertices, let sprite {

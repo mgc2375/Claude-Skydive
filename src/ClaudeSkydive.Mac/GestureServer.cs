@@ -78,6 +78,8 @@ internal static class GestureServer
             Interlocked.Exchange(ref latest, new CameraFrame(buf, w, h, stride, DateTime.UtcNow));
             if (ready.CurrentCount == 0) try { ready.Release(); } catch (SemaphoreFullException) { }
         };
+        // With the glasses app on this Mac, the same camera also tracks the head (anchors stay put in the room).
+        using var head = gaze is null ? null : HeadTrackServer.Attach(HeadLink.DefaultPort);
         if (Sd.sd_camera_start(640, 480, _frames) != 0) { Console.Error.WriteLine($"Camera: {Sd.LastError}"); return 2; }
         Console.WriteLine($"Camera on; tracking on {tracker.Device}. Show your hand. Ctrl+C to stop.");
         Console.WriteLine("  knuckles move the pointer | pinch thumb+index: click / drag | thumb+middle: right click");
@@ -142,6 +144,7 @@ internal static class GestureServer
         IReadOnlyList<GestureEvent> last = recognizer.Next(null, 640, 480);
         if (look is not null) last = look.Map(last, -1, -1, null, DateTime.UtcNow);
         sender.SendAsync(last, default).GetAwaiter().GetResult();
+        Sd.sd_face_track(null);
         Sd.sd_camera_stop();
         return 0;
     }
