@@ -36,6 +36,8 @@ SD_API void sd_cursor(double *x, double *y);
 /// kind: 0 move, 1 down, 2 up, 3 drag. button: 0 left 1 right 2 middle 3 x1 4 x2. mods: 1 shift 2 ctrl 4 alt 8 cmd.
 /// pid 0 = the real system cursor; otherwise into that app (window = its window number). marker tags our events.
 SD_API void sd_mouse(int pid, int64_t window, int kind, double x, double y, int button, int clicks, int mods, int64_t marker);
+// Smooth scrolling in pixels, of whatever is at the point (the pointer need not be there).
+SD_API void sd_scroll_px(double x, double y, int dy, int dx, int mods, int64_t marker);
 SD_API void sd_scroll(int pid, int64_t window, double x, double y, int dy, int dx, int mods, int64_t marker);
 SD_API void sd_key(int pid, int keycode, int down, int mods, int64_t marker);
 SD_API void sd_text(int pid, const char *utf8, int64_t marker);
@@ -90,6 +92,12 @@ SD_API int sd_camera_access(int request);
 typedef void (*sd_frame_cb)(const uint8_t *bgra, int width, int height, int stride);
 SD_API int sd_camera_start(int width, int height, sd_frame_cb cb);
 SD_API void sd_camera_stop(void);
+/// Head tracking on the same camera frames (Apple Vision face rectangles, revision 3). For the
+/// biggest face: centre and size as fractions of the image (top-left origin), yaw/pitch/roll in
+/// radians (NAN when unknown) and confidence; cx < 0 when no face is seen. NULL stops it. The frame
+/// callback of sd_camera_start may be NULL when only the head is wanted.
+typedef void (*sd_face_cb)(float cx, float cy, float w, float h, float yaw, float pitch, float roll, float confidence);
+SD_API void sd_face_track(sd_face_cb cb);
 
 // ---- voice dictation
 /// 1 = allowed, 0 = not (asks the person once when request is set).

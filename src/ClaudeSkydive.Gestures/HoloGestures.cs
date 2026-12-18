@@ -24,8 +24,8 @@ public sealed class HoloGestures
 {
     public bool Mirror { get; init; } = true;
     public double RotateGain { get; init; } = Math.PI * 1.6;
-    public double PinchOn { get; init; } = 0.30;
-    public double PinchOff { get; init; } = 0.45;
+    public double PinchOn { get; set; } = 0.30;
+    public double PinchOff { get; set; } = 0.45;
     public TimeSpan TapFor { get; init; } = TimeSpan.FromMilliseconds(350);
     public double TapTravel { get; init; } = 0.03;
     public TimeSpan ToggleFor { get; init; } = TimeSpan.FromMilliseconds(900);

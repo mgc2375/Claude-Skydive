@@ -534,7 +534,8 @@ public sealed class Arbiter : IDisposable
                     break;
                 case ScrollGesture s:
                     if (s.Target is null) Point(s.X, s.Y, "scroll");
-                    if (s.Dx == 0 && s.Dy == 0) throw new GestureException(ErrorCodes.BadRequest, "scroll by at least one notch.");
+                    if (Math.Abs(s.PixelX) > 5000 || Math.Abs(s.PixelY) > 5000) throw new GestureException(ErrorCodes.BadRequest, "scroll at most 5000 pixels at a time.");
+                    if (s.Dx == 0 && s.Dy == 0 && s.PixelX == 0 && s.PixelY == 0) throw new GestureException(ErrorCodes.BadRequest, "scroll by at least one notch.");
                     if (Math.Abs(s.Dx) > 50 || Math.Abs(s.Dy) > 50) throw new GestureException(ErrorCodes.BadRequest, "scroll at most 50 notches at a time.");
                     Keys.ParseModifiers(s.Modifiers);
                     break;
@@ -714,6 +715,9 @@ public sealed class Arbiter : IDisposable
             case PressGesture press: Press(c, press); break;
             case ReleaseGesture rel: ReleaseButton(c, rel); break;
             case DragGesture drag: Drag(c, drag); break;
+            case ScrollGesture { PixelX: not 0 } or ScrollGesture { PixelY: not 0 }:
+                ScrollPixels(c, (ScrollGesture)g);
+                break;
             case ScrollGesture scroll:
                 WithModifiers(scroll.Modifiers, () =>
                 {
@@ -761,6 +765,25 @@ public sealed class Arbiter : IDisposable
                 $"The pointer went to {actual}, not {to}, so nothing was pressed. Another program or a person may be moving the mouse, " +
                 "or the point is on a screen the pointer cannot reach.");
         c.Position = to;
+    }
+
+    private void ScrollPixels(CursorState c, ScrollGesture s)
+    {
+        const int PerNotch = 100;
+        var at = new PointPx(s.X, s.Y);
+        if (_backend is IPixelWheel smooth)
+        {
+            if (!smooth.ScrollsAtPoint) MoveVerified(c, at);
+            smooth.WheelPixels(c.Id, at, s.PixelY, s.PixelX);
+            return;
+        }
+        // Whole notches only: save up until there is one.
+        c.WheelY += s.PixelY; c.WheelX += s.PixelX;
+        int dy = c.WheelY / PerNotch, dx = c.WheelX / PerNotch;
+        if (dy == 0 && dx == 0) return;
+        c.WheelY -= dy * PerNotch; c.WheelX -= dx * PerNotch;
+        MoveVerified(c, at);
+        _backend.Wheel(c.Id, c.Position, dy, dx);
     }
 
     private void Click(CursorState c, ClickGesture click) =>
@@ -972,6 +995,8 @@ public sealed class Arbiter : IDisposable
         public Buttons Held { get; set; }
         public int Queued { get; set; }
         public bool Person { get; set; }
+        /// <summary>Pixels scrolled but not yet a whole notch.</summary>
+        public int WheelX, WheelY;
     }
 
     private sealed class WorkItem

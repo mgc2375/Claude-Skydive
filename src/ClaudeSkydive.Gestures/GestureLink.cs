@@ -139,8 +139,12 @@ public static class GestureLink
     public static JsonObject ToMessage(IEnumerable<GestureEvent> events) => new()
     {
         ["t"] = "g",
-        ["e"] = new JsonArray(events.Select(e => (JsonNode)new JsonArray(
-            (int)e.Kind, Math.Round(e.X, 5), Math.Round(e.Y, 5), (int)e.Button, e.Notches, e.Seq)).ToArray()),
+        ["e"] = new JsonArray(events.Select(e => 
+        {
+            var a = new JsonArray((int)e.Kind, Math.Round(e.X, 5), Math.Round(e.Y, 5), (int)e.Button, e.Notches, e.Seq);
+            if (e.DX != 0 || e.DY != 0) { a.Add((JsonNode)Math.Round(e.DX, 5)); a.Add((JsonNode)Math.Round(e.DY, 5)); }
+            return (JsonNode)a;
+        }).ToArray()),
     };
 
     public static bool IsGestures(JsonNode m) => m["t"]?.GetValue<string>() == "g";
@@ -156,7 +160,8 @@ public static class GestureLink
             var button = (MouseButton)a[3]!.GetValue<int>();
             if (!Enum.IsDefined(button)) continue;
             yield return new GestureEvent(kind, Math.Clamp(a[1]!.GetValue<double>(), 0, 1), Math.Clamp(a[2]!.GetValue<double>(), 0, 1),
-                button, Math.Clamp(a[4]!.GetValue<int>(), -50, 50), a[5]!.GetValue<long>());
+                button, Math.Clamp(a[4]!.GetValue<int>(), -50, 50), a[5]!.GetValue<long>(),
+                a.Count > 7 ? Math.Clamp(a[6]!.GetValue<double>(), -20, 20) : 0, a.Count > 7 ? Math.Clamp(a[7]!.GetValue<double>(), -20, 20) : 0);
         }
     }
 }

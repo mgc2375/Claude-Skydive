@@ -12,13 +12,15 @@ public sealed class FrameGrabber : IDisposable
     private readonly Thread _thread;
     private volatile bool _stop;
     private long _seq;
+    private readonly Func<bool> _wanted;
 
-    public FrameGrabber(PerceptionHub hub, IPlatform platform, int fps, int maxWidth = 960)
+    public FrameGrabber(PerceptionHub hub, IPlatform platform, int fps, int maxWidth = 960, Func<bool>? wanted = null)
     {
         _hub = hub;
         _platform = platform;
         _fps = Math.Clamp(fps, 1, 60);
         _maxWidth = maxWidth;
+        _wanted = wanted ?? (() => true);
         _thread = new Thread(Run) { IsBackground = true, Name = "claude-skydive eyes", Priority = ThreadPriority.AboveNormal };
         _thread.Start();
     }
@@ -31,6 +33,8 @@ public sealed class FrameGrabber : IDisposable
         var sw = Stopwatch.StartNew();
         while (!_stop)
         {
+            // Nobody looking: a screenshot is dear (it goes through several system services), so take none.
+            if (!_wanted()) { _hub.FellAsleep(); Thread.Sleep(50); continue; }
             var start = sw.Elapsed;
             try
             {

@@ -219,6 +219,7 @@ public static class LiveApi
     public static async Task<object> Handle(LiveServices live, Arbiter arbiter, string method, JsonObject? p, LookState look, CancellationToken ct)
     {
         T Read<T>() where T : new() => p is null ? new T() : p.Deserialize<T>(Json.Options) ?? new T();
+        await live.Eyes.WakeAsync(ct).ConfigureAwait(false);
         switch (method)
         {
             case LiveMethods.Post:

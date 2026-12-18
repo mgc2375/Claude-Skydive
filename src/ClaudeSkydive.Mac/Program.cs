@@ -1,4 +1,5 @@
 using System.Text.Json.Nodes;
+
 using ClaudeSkydive.Host;
 using ClaudeSkydive.Mac.Native;
 
@@ -10,7 +11,10 @@ namespace ClaudeSkydive.Mac;
 ///                  [--gestures]                     take webcam gestures from another device (prints the pairing code)
 ///                  [--gestures-relay wss://...]   ...and through the Cloudflare relay (saved in gestures.json)
 /// skydived --gestures-send host[:port] | wss://relay --code CODE [--gaze]  the webcam end: send this Mac's hand gestures to that machine
-///                                                                   (--gaze: look and pinch with rokid-spatial's head tracking)
+///                                                                   (--gaze: link to the rokid-spatial glasses app; the hand drives the
+///                                                                   pointer and the head only moves the display. --head-aim: the head aims too)
+/// skydived --head-track [port]                                       local only: webcam head pose to rokid-spatial (127.0.0.1:7314)
+/// ... --app                                         run by the glasses app: live while it holds stdin, take its settings there
 ///                  [--voice]                        hold the talk key (fn), talk, let go: typed where you are (NVIDIA speech, voice.json)
 /// skydived --gestures-send ... --voice             ...and what you say on this Mac is typed on that machine
 /// skydived --voice-send host[:port] | wss://relay --code CODE   voice only: talk on this Mac, typed on that machine
@@ -30,9 +34,16 @@ internal static class Program
         if (!OperatingSystem.IsMacOS()) { Console.Error.WriteLine("This is the macOS daemon; on Windows run the Windows one."); return 2; }
         try { Sd.sd_version(); }
         catch (DllNotFoundException) { Console.Error.WriteLine("libskydive.dylib is missing next to skydived (build it with native/mac/build.sh)."); return 2; }
+        var app = args.Contains("--app");
         if (Arg("--gestures-send", "") is { Length: > 0 } target)
-            return GestureServer.Run(target, Arg("--code", ""), Arg("--name", Environment.MachineName), !args.Contains("--no-mirror"),
-                Arg("--relay-token", "") is { Length: > 0 } rt ? rt : null, args.Contains("--laser"), GazePort(), args.Contains("--voice"));
+            return GestureServer.Run(target, Code(target), Arg("--name", Environment.MachineName), !args.Contains("--no-mirror"),
+                Arg("--relay-token", Environment.GetEnvironmentVariable("SKYDIVE_RELAY_TOKEN") ?? "") is { Length: > 0 } rt ? rt : null, args.Contains("--laser"), GazePort(), args.Contains("--head-aim"), app, args.Contains("--voice"));
+        if (args.Contains("--head-track"))
+        {
+            var hi = Array.IndexOf(args, "--head-track");
+            var hp = hi + 1 < args.Length && int.TryParse(args[hi + 1], out var hv) && hv is > 0 and < 65536 ? hv : Gestures.HeadLink.DefaultPort;
+            return HeadTrackServer.Run(hp);
+        }
         if (Arg("--voice-send", "") is { Length: > 0 } voiceTarget)
             return VoiceSend(voiceTarget, Arg("--code", ""), Arg("--name", Environment.MachineName), Arg("--relay-token", "") is { Length: > 0 } vrt ? vrt : null);
         if (args.Contains("--gesture-code")) { Console.WriteLine(GestureSettings.LoadOrCreate().Code); return 0; }
@@ -48,6 +59,10 @@ internal static class Program
             return i + 1 < args.Length && int.TryParse(args[i + 1], out var p) && p is > 0 and < 65536 ? p : Gestures.GazeLink.DefaultGazePort;
         }
 
+        // The code as given, or from the environment (so it is not in the process list); this Mac's own for itself.
+        string Code(string to) => Arg("--code", Environment.GetEnvironmentVariable("SKYDIVE_CODE") ?? "") is { Length: > 0 } c ? c
+            : to is "127.0.0.1" or "localhost" ? GestureSettings.LoadOrCreate().Code ?? "" : "";
+
         string Arg(string name, string fallback)
         {
             var i = Array.IndexOf(args, name);
@@ -61,7 +76,10 @@ internal static class Program
         if (!screen) Log.Error("Screen Recording is off for this app: the eyes see nothing. System Settings > Privacy & Security > Screen Recording.");
         if (args.Contains("--selftest")) return MacSelfTest.Run();
 
-        using var single = SingleInstance();
+        // Started by the glasses app, the one before may still be closing: give it a moment.
+        var single0 = SingleInstance();
+        for (var i = 0; single0 is null && app && i < 100; i++) { Thread.Sleep(100); single0 = SingleInstance(); }
+        using var single = single0;
         if (single is null) { Console.Error.WriteLine("claude-skydive is already running."); return 1; }
 
         var cursors = int.TryParse(Arg("--cursors", "8"), out var n) ? Math.Clamp(n, 1, 16) : 8;
@@ -81,10 +99,33 @@ internal static class Program
         if (args.Contains("--hide-markers-in-screenshots")) Sd.sd_capture_exclude_self(1);
 
         // Markers, a person at the mouse, and the hotkeys (ctrl+option+shift+P pause, +X stop).
-        arbiter.CursorsChanged += list => Sd.sd_overlay(new JsonArray(list.Select(c => (JsonNode)new JsonObject
+        // Idle hands ("hand N") are hidden: a hand's marker shows only while it acts, has work queued or holds
+        // a button, and for a short linger after, so it does not flicker between steps.
+        var lastBusy = new System.Collections.Concurrent.ConcurrentDictionary<int, DateTime>();
+        IReadOnlyList<CursorInfo> lastList = Array.Empty<CursorInfo>();
+        var linger = TimeSpan.FromSeconds(2);
+        void PushMarkers(IReadOnlyList<CursorInfo> list)
         {
-            ["id"] = c.Id, ["name"] = c.Name, ["color"] = c.Color, ["x"] = c.Position.X, ["y"] = c.Position.Y, ["acting"] = c.Acting,
-        }).ToArray()).ToJsonString());
+            lastList = list;
+            var now = DateTime.UtcNow;
+            var shown = list.Where(c =>
+            {
+                if (!c.Name.StartsWith("hand ", StringComparison.Ordinal)) return true;
+                if (c.Acting || c.Queued > 0 || c.Held != default) { lastBusy[c.Id] = now; return true; }
+                return lastBusy.TryGetValue(c.Id, out var t) && now - t < linger;
+            });
+            Sd.sd_overlay(new JsonArray(shown.Select(c => (JsonNode)new JsonObject
+            {
+                ["id"] = c.Id, ["name"] = c.Name, ["color"] = c.Color, ["x"] = c.Position.X, ["y"] = c.Position.Y, ["acting"] = c.Acting,
+            }).ToArray()).ToJsonString());
+        }
+        arbiter.CursorsChanged += PushMarkers;
+        // Re-check after lingers run out (no cursor event fires when a hand simply goes quiet).
+        using var markerTimer = new System.Threading.Timer(_ =>
+        {
+            var now = DateTime.UtcNow;
+            if (lastBusy.Values.Any(t => now - t >= linger && now - t < linger + TimeSpan.FromSeconds(1))) PushMarkers(lastList);
+        }, null, 500, 500);
         _tap = what =>
         {
             if (what == 1) arbiter.NotifyHumanInput();
@@ -111,7 +152,9 @@ internal static class Program
             {
                 "real" => InputRoute.Real, "direct" => InputRoute.Direct, "access" => InputRoute.Access, _ => InputRoute.Auto,
             };
-            pipeline = new LivePipeline(arbiter, new LiveOptions(hands, fps, folder, Arg("--laya", "") is { Length: > 0 } l ? l : null, !args.Contains("--no-laya"), input), platform);
+            pipeline = new LivePipeline(arbiter, new LiveOptions(hands, fps, folder, Arg("--laya", "") is { Length: > 0 } l ? l : null, !args.Contains("--no-laya"), input,
+                // Run by the glasses app for the hand alone: no screenshots unless an agent connects and looks.
+                app ? TimeSpan.FromSeconds(30) : null), platform);
             server.Live = pipeline.Services;
         }
         server.Start();
@@ -140,6 +183,7 @@ internal static class Program
 
         Console.CancelKeyPress += (_, e) => { e.Cancel = true; Sd.sd_stop(); };
         AppDomain.CurrentDomain.ProcessExit += (_, _) => Sd.sd_stop();
+        if (app) AppLink.Read(_ => { }, () => Sd.sd_stop());
         Sd.sd_run(); // the main thread runs the app (markers) until stopped
         dictation?.Dispose();
         typer?.Dispose();

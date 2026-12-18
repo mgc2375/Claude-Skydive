@@ -61,6 +61,19 @@ public sealed class GestureSink : IDisposable
     private readonly object _gate = new();
     private PointPx? _pendingMove;
     private bool _moving;
+    // The glide: where the pointer is on its way, how often the hand's points arrive, and a counter any
+    // non-move bumps so a glide in flight stops before a press, release or scroll goes in.
+    private (double X, double Y)? _glide;
+    private DateTime _lastMoveAt;
+    private double _interval = 1.0 / 30;
+    private int _glideGen;
+    private DateTime _laserAt;
+    // The page under the finger: where it was touched, and how it is moving.
+    private readonly PanScroller _pan = new();
+    private bool _panning, _panLoop;
+    private PointPx _panAt;
+    /// <summary>A wheel step is one line (about 10 pixels) on a Mac, but three lines or more on Windows.</summary>
+    private static readonly int WheelPerNotch = OperatingSystem.IsMacOS() ? 5 : 1;
     private readonly SemaphoreSlim _order = new(1, 1);
     private readonly ILaserOverlay? _overlay;
     private System.Threading.Timer? _laserTick;
@@ -113,12 +126,19 @@ public sealed class GestureSink : IDisposable
         // The laser never touches the mouse: agents keep working while you point.
         switch (e.Kind)
         {
-            case GestureKind.Laser: Laser.Move(at); LaserTick(); return;
+            case GestureKind.Laser: Laser.Move(at); _laserAt = DateTime.UtcNow; LaserTick(); return;
             case GestureKind.InkDown: Laser.InkDown(at); LaserTick(); return;
             case GestureKind.InkUp: Laser.InkUp(); LaserTick(); return;
             case GestureKind.LaserOff: Laser.Off(); LaserTick(); return;
+            case GestureKind.Touch:
+                Laser.Touch(e.Notches);
+                if (e.Notches == 1) lock (_gate) _pan.Stop(); // a finger on a gliding page stops it
+                LaserTick();
+                return;
         }
         var cursor = CursorFor(device);
+        if (e.Kind != GestureKind.Move)
+            lock (_gate) { _glideGen++; _pendingMove = null; if (e.Kind != GestureKind.Lost) _glide = (at.X, at.Y); }
         if (_person && e.Kind != GestureKind.Lost) _arbiter.NotifyHumanInput(); // a person is at work: agents wait, as for the real mouse
         try
         {
@@ -127,8 +147,12 @@ public sealed class GestureSink : IDisposable
                 case GestureKind.Move:
                     lock (_gate)
                     {
+                        var now = DateTime.UtcNow;
+                        var gap = (now - _lastMoveAt).TotalSeconds;
+                        if (gap is > 0.005 and < 0.2) _interval += (gap - _interval) * 0.2;
+                        _lastMoveAt = now;
                         _pendingMove = at;
-                        if (_moving) return; // the move in flight picks the newest target up
+                        if (_moving || _panLoop) return; // a gliding page keeps the mouse until it rests // the move in flight picks the newest target up
                         _moving = true;
                     }
                     _ = Task.Run(() => MoveLoop(cursor));
@@ -145,13 +169,30 @@ public sealed class GestureSink : IDisposable
                     await Run(cursor, new ReleaseGesture { X = at.X, Y = at.Y, Button = e.Button }).ConfigureAwait(false);
                     return;
                 case GestureKind.Scroll:
-                    if (e.Notches != 0) await Run(cursor, new ScrollGesture { X = at.X, Y = at.Y, Dy = e.Notches }).ConfigureAwait(false);
+                    if (e.Notches != 0) await Run(cursor, new ScrollGesture { X = at.X, Y = at.Y, Dy = Math.Clamp(e.Notches * WheelPerNotch, -50, 50) }).ConfigureAwait(false);
                     return;
+                case GestureKind.Pan:
+                case GestureKind.PanEnd:
+                {
+                    var s = _screen();
+                    lock (_gate)
+                    {
+                        _panAt = at;
+                        _panning = e.Kind == GestureKind.Pan;
+                        if (_panning) _pan.Push(e.DX * s.Width, e.DY * s.Height);
+                        else _pan.Fling(e.DX * s.Width, e.DY * s.Height);
+                        if (_panLoop) return;
+                        _panLoop = true;
+                    }
+                    _ = Task.Run(() => PanLoop(cursor));
+                    return;
+                }
                 case GestureKind.Pause:
                     if (_arbiter.PauseReason is null) { _arbiter.Pause("paused by an open-palm gesture (hold an open palm again to resume)"); Said?.Invoke("agents paused (open palm)"); }
                     else { _arbiter.Resume(); Said?.Invoke("agents resumed (open palm)"); }
                     return;
                 case GestureKind.Stop:
+                    lock (_gate) _pan.Stop();
                     _arbiter.EmergencyStop("emergency stop by a fist gesture (an open palm resumes)");
                     Said?.Invoke("emergency stop (fist)");
                     return;
@@ -165,6 +206,7 @@ public sealed class GestureSink : IDisposable
                 }
                 case GestureKind.Lost:
                     Laser.InkUp();
+                    Laser.Touch(0);
                     LaserTick();
                     // Never leave a button held when the hand leaves the camera.
                     foreach (var b in new[] { MouseButton.Left, MouseButton.Right, MouseButton.Middle })
@@ -175,20 +217,99 @@ public sealed class GestureSink : IDisposable
         catch (GestureException ex) { Said?.Invoke($"gesture {e.Describe} not done: {ex.Message}"); }
     }
 
+    /// <summary>Moves the page in small steps, about 120 a second, until the finger is off it and it has come to rest.</summary>
+    private async Task PanLoop(int cursor)
+    {
+        var last = DateTime.UtcNow;
+        while (true)
+        {
+            await Task.Delay(8).ConfigureAwait(false);
+            var now = DateTime.UtcNow;
+            int x, y;
+            PointPx at;
+            lock (_gate)
+            {
+                (x, y) = _pan.Step(Math.Min((now - last).TotalSeconds, 0.05));
+                at = _panAt;
+                if (x == 0 && y == 0 && _pan.Idle && !_panning)
+                {
+                    _panLoop = false;
+                    // The mouse catches up with the finger.
+                    if (_pendingMove is not null && !_moving) { _moving = true; _ = Task.Run(() => MoveLoop(cursor)); }
+                    return;
+                }
+            }
+            last = now;
+            if (x != 0 || y != 0)
+            {
+                if (_person) _arbiter.NotifyHumanInput();
+                try { await Run(cursor, new ScrollGesture { X = at.X, Y = at.Y, PixelX = Math.Clamp(x, -5000, 5000), PixelY = Math.Clamp(y, -5000, 5000) }).ConfigureAwait(false); }
+                catch (GestureException) { lock (_gate) _pan.Stop(); }
+            }
+        }
+    }
+
+    /// <summary>
+    /// The pointer glides along the hand's path: each new point is reached in small steps spread over the
+    /// time until the next one is due (the camera's frame interval), so it never jumps from point to point.
+    /// A point that arrives mid-glide is headed for from wherever the pointer has got to, so it follows the
+    /// path, not straight lines between far-apart ends. Anything but a move stops the glide first.
+    /// </summary>
     private async Task MoveLoop(int cursor)
     {
+        const int StepMs = 8;
         while (true)
         {
             PointPx to;
+            int gen;
+            double interval;
+            (double X, double Y) from;
             lock (_gate)
             {
                 if (_pendingMove is not { } p) { _moving = false; return; }
                 to = p;
                 _pendingMove = null;
+                gen = _glideGen;
+                // With the laser on the mouse goes straight to the dot: a glide would trail behind it.
+                interval = DateTime.UtcNow - _laserAt < TimeSpan.FromSeconds(1) ? 0.001 : Math.Clamp(_interval, 0.012, 0.06);
+                from = _glide ?? (to.X, to.Y);
             }
-            try { await Run(cursor, new HoverGesture { X = to.X, Y = to.Y, DwellMs = 0 }).ConfigureAwait(false); }
-            catch (GestureException) { /* off screen or released: the next move tries again */ }
+            var started = DateTime.UtcNow;
+            while (true)
+            {
+                var t = Math.Clamp((DateTime.UtcNow - started).TotalSeconds / interval, 0, 1);
+                var x = from.X + (to.X - from.X) * t;
+                var y = from.Y + (to.Y - from.Y) * t;
+                bool current;
+                // Checked inside the run order, so no glide step can land after a press has gone in.
+                try { current = await RunIf(cursor, new HoverGesture { X = (int)Math.Round(x), Y = (int)Math.Round(y), DwellMs = 0 }, () =>
+                    {
+                        lock (_gate)
+                        {
+                            if (gen != _glideGen) return false; // a press, release or scroll took over
+                            _glide = (x, y);
+                            return true;
+                        }
+                    }).ConfigureAwait(false); }
+                catch (GestureException) { current = true; /* off screen or released: the next move tries again */ }
+                if (!current) break;
+                if (t >= 1) break;
+                lock (_gate) if (_pendingMove is not null) break; // the next point is in: head there from here
+                await Task.Delay(StepMs).ConfigureAwait(false);
+            }
         }
+    }
+
+    private async Task<bool> RunIf(int cursor, Gesture g, Func<bool> still)
+    {
+        await _order.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            if (!still()) return false;
+            await _arbiter.RunAsync(cursor, g, InputRoute.Real).ConfigureAwait(false);
+            return true;
+        }
+        finally { _order.Release(); }
     }
 
     /// <summary>Gestures run in the order they came, on the real pointer.</summary>

@@ -29,6 +29,30 @@ public sealed class PerceptionHub
 
     public long LatestSeq { get { lock (_gate) return _seq; } }
 
+    // ------------------------------------------------------------------ sleeping
+
+    /// <summary>How long the eyes stay open after someone last used them; null (default) = always open.</summary>
+    public TimeSpan? SleepAfter { get; set; }
+    private DateTime _wantedAt = DateTime.MinValue;
+    private volatile bool _asleep;
+
+    /// <summary>No frames are coming in: what did not change since the last one is not known.</summary>
+    public bool Asleep => _asleep;
+
+    /// <summary>Should the grabber take frames now? Only while someone uses or waits on them, when the eyes may sleep.</summary>
+    public bool Wanted { get { lock (_gate) return SleepAfter is not { } after || _waiters.Count > 0 || DateTime.UtcNow - _wantedAt < after; } }
+
+    /// <summary>The grabber stopped taking frames.</summary>
+    public void FellAsleep() => _asleep = true;
+
+    /// <summary>Someone is about to use the eyes: open them, and give the first frame a moment to arrive.</summary>
+    public async Task WakeAsync(CancellationToken ct = default)
+    {
+        if (SleepAfter is null) return;
+        lock (_gate) _wantedAt = DateTime.UtcNow;
+        for (var i = 0; _asleep && i < 50; i++) await Task.Delay(20, ct).ConfigureAwait(false);
+    }
+
     // ------------------------------------------------------------------ input
 
     public void AddFrame(Frame frame)
@@ -46,6 +70,7 @@ public sealed class PerceptionHub
                 screen = Coalesce(frame.At, regions);
             }
         }
+        _asleep = false;
         if (screen is not null) EventAdded?.Invoke(screen);
         CheckWaiters();
     }

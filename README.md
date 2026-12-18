@@ -9,7 +9,7 @@ Claude works a Windows desktop live, with the seeing and thinking separate from 
   video encoder: the still screen at low resolution, sharp close-ups of what changed, and the
   events. Brains post jobs ("door D-14 needs FD30S: set its fire rating") with the candidate
   actions.
-* **Decision model** (Laya, local, no Python): picks the action for each job, or none. If it is
+* **Decision model** (Laya, local): picks the action for each job, or none. If it is
   unsure, or the action is destructive and it is not sure enough, the job goes back to a brain.
 * **Hands** (several mice): free hands carry out jobs in parallel. Each action runs as one
   uninterrupted gesture and is checked before any button goes down.
@@ -20,7 +20,7 @@ Claude works a Windows desktop live, with the seeing and thinking separate from 
 > * The scheduler, eyes, clip packing, job board, playbooks, direct input, local sight, recovery,
 >   routines, live folder, server and the agent and brain tools, plus a benchmark: 84 tests, with
 >   fake or simulated screens, apps and hands.
-> * The native decision model matches the Python Laya reference on real model weights (4 parity
+> * The native decision model matches the original PyTorch Laya on real model weights (4 parity
 >   tests).
 >
 > Screen capture, UI events, the overlay and the driver are compiled in CI but not run. Test on a
@@ -66,8 +66,8 @@ Claude works a Windows desktop live, with the seeing and thinking separate from 
 ## The decision model
 
 [Laya](https://huggingface.co/convaiinnovations/laya) (Apache-2.0) is a 421M-parameter encoder.
-It answers "which of these options?" in one forward pass, without generating text. Nothing in it
-runs Python on the PC:
+It answers "which of these options?" in one forward pass, without generating text. None of it
+is Python:
 * **Text preparation:** the official .NET Laya port (tokenizer, question layout, calibration).
 * **The model:** ONNX Runtime, at full precision, on the GPU through DirectML or on the CPU.
 * **Without the ONNX files:** the pure-C# Laya engine runs the model instead. It gives the same
@@ -80,7 +80,7 @@ Measured on a 4-core cloud VM, per decision:
 
 | Engine | Time | Result |
 |---|---|---|
-| Python | 350–420 ms | the reference |
+| Original (PyTorch) | 350–420 ms | the reference |
 | ONNX fp32 | 400–450 ms | identical |
 | Pure C# | 550–700 ms | identical |
 
@@ -184,7 +184,7 @@ that area change.
 Routines persist in `live/routines/` with use and success counts.
 
 **Learning log.** `live/learning/decisions.jsonl` records every decision the model made and how the
-job ended. `tools/laya-export/learning_to_rows.py` turns it into training rows, so the model can be
+job ended. `laya-export rows` (`tools/laya-export`) turns it into training rows, so the model can be
 fine-tuned on this PC's own work offline.
 
 ## Speed: few brain turns

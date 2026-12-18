@@ -5,7 +5,9 @@ using ClaudeSkydive.Perception;
 
 namespace ClaudeSkydive.Host;
 
-public sealed record LiveOptions(int Hands, int Fps, string Folder, string? LayaDirectory, bool UseLaya, InputRoute HandInput = InputRoute.Auto);
+public sealed record LiveOptions(int Hands, int Fps, string Folder, string? LayaDirectory, bool UseLaya, InputRoute HandInput = InputRoute.Auto,
+    /// <summary>Close the eyes this long after an agent last used them; null = always open.</summary>
+    TimeSpan? SleepAfter = null);
 
 /// <summary>Swaps in the decision model once it has loaded, so the daemon starts at once.</summary>
 public sealed class SwappableDecider : IDecider
@@ -47,7 +49,8 @@ public sealed class LivePipeline : IDisposable
         _fps = o.Fps;
         // Agents' own markers move constantly; never count them as screen changes.
         Hub.Ignore = cell => _arbiter.List().Any(c => Intersects(cell, new RectPx(c.Position.X, c.Position.Y, 240, 44)));
-        _eyes = new FrameGrabber(Hub, platform, o.Fps);
+        Hub.SleepAfter = o.SleepAfter;
+        _eyes = new FrameGrabber(Hub, platform, o.Fps, wanted: () => Hub.Wanted || Board is { } b && b.List().Any(j => !j.Final));
         try
         {
             _ui = platform.WatchUi((kind, info) => Hub.Add(kind, Describe(kind, info), info.Bounds is { } b ? new[] { b } : null, info), out var uiWhy);

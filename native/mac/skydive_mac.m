@@ -10,7 +10,10 @@
 #import <ImageIO/ImageIO.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <AVFoundation/AVFoundation.h>
+#import <QuartzCore/QuartzCore.h>
 #include <dlfcn.h>
+#include <math.h>
+#include <stdatomic.h>
 #include <IOKit/IOKitLib.h>
 #include <IOKit/hid/IOHIDManager.h>
 #include "skydive_mac.h"
@@ -331,6 +334,15 @@ SD_API void sd_scroll(int pid, int64_t window, double x, double y, int dy, int d
     if (mods) CGEventSetFlags(e, flags_of(mods));
     if (pid > 0 && window > 0) CGEventSetIntegerValueField(e, kCGMouseEventWindowUnderMousePointer, window);
     post(pid, e, marker);
+}
+
+SD_API void sd_scroll_px(double x, double y, int dy, int dx, int mods, int64_t marker) {
+    CGEventRef e = CGEventCreateScrollWheelEvent2(source(), kCGScrollEventUnitPixel, 2, dy, dx, 0);
+    if (!e) return;
+    CGEventSetIntegerValueField(e, kCGScrollWheelEventIsContinuous, 1); // as from a trackpad: apps do not round it to lines
+    CGEventSetLocation(e, CGPointMake(x, y));
+    if (mods) CGEventSetFlags(e, flags_of(mods));
+    post(0, e, marker);
 }
 
 SD_API void sd_key(int pid, int keycode, int down, int mods, int64_t marker) {
@@ -1013,7 +1025,8 @@ SD_API void sd_overlay(const char *cursorsJson) {
             v.needsDisplay = YES;
             double x = [c[@"x"] doubleValue], y = [c[@"y"] doubleValue];
             [p setFrameOrigin:NSMakePoint(x, top - y - 44)];
-            [p orderFrontRegardless];
+            // Only when it appears: ordering a window makes Stage Manager go over every window again.
+            if (!p.isVisible) [p orderFrontRegardless];
         }
         for (NSNumber *cid in g_markers.allKeys)
             if (![seen containsObject:cid]) { [g_markers[cid] orderOut:nil]; [g_markers removeObjectForKey:cid]; }
@@ -1040,77 +1053,196 @@ SD_API void sd_stop(void) {
 
 // ============================================================== the laser pointer
 
+// Shape layers, moved and recoloured: the GPU composites them. (Painting a Retina desktop's worth of
+// bitmap for every step of a 32-point dot slowed the whole screen down.)
 @interface SDLaserView : NSView
-@property(strong) NSDictionary *frameData;
-@property CGRect desk; // the desktop in CoreGraphics coordinates (top-left origin)
+@property CGRect desk; // the display, in CoreGraphics coordinates (top-left origin)
+@property(strong) CALayer *dot;
+@property(strong) CAShapeLayer *ring;
+@property(strong) NSMutableArray<CAShapeLayer *> *lines;
+@property NSUInteger used;
+- (void)show:(NSDictionary *)f;
 @end
+
+static CGColorRef laser_color(double r, double g, double b, double a) CF_RETURNS_RETAINED {
+    return CGColorCreateSRGB(r, g, b, a);
+}
 
 @implementation SDLaserView
 - (BOOL)isFlipped { return YES; }
-- (NSPoint)at:(NSArray *)p { return NSMakePoint([p[0] doubleValue] - self.desk.origin.x, [p[1] doubleValue] - self.desk.origin.y); }
-- (void)drawRect:(NSRect)dirty {
-    NSDictionary *f = self.frameData;
+- (instancetype)initWithFrame:(NSRect)frame {
+    if (!(self = [super initWithFrame:frame])) return nil;
+    self.wantsLayer = YES;
+    self.lines = [NSMutableArray array];
+    self.ring = [CAShapeLayer layer];
+    self.ring.zPosition = 1;
+    [self.layer addSublayer:self.ring];
+    self.dot = [CALayer layer];
+    self.dot.zPosition = 2;
+    const double look[3][5] = { { 16, 1, 0.12, 0.12, 0.35 }, { 8, 1, 0.12, 0.12, 1 }, { 3, 1, 0.9, 0.9, 0.9 } };
+    for (int i = 0; i < 3; i++) {
+        CALayer *l = [CALayer layer];
+        l.bounds = CGRectMake(0, 0, 2 * look[i][0], 2 * look[i][0]);
+        l.cornerRadius = look[i][0];
+        CGColorRef c = laser_color(look[i][1], look[i][2], look[i][3], look[i][4]);
+        l.backgroundColor = c;
+        CGColorRelease(c);
+        [self.dot addSublayer:l];
+    }
+    [self.layer addSublayer:self.dot];
+    return self;
+}
+- (CGPoint)at:(NSArray *)p { return CGPointMake([p[0] doubleValue] - self.desk.origin.x, [p[1] doubleValue] - self.desk.origin.y); }
+- (void)line:(CGPathRef)path width:(double)width green:(double)green alpha:(double)alpha {
+    if (self.used == self.lines.count) {
+        CAShapeLayer *made = [CAShapeLayer layer];
+        made.fillColor = NULL;
+        made.lineCap = kCALineCapRound;
+        made.lineJoin = kCALineJoinRound;
+        [self.lines addObject:made];
+        [self.layer addSublayer:made];
+    }
+    CAShapeLayer *l = self.lines[self.used++];
+    l.hidden = NO;
+    l.contentsScale = self.window.backingScaleFactor; // sharp on Retina
+    l.path = path;
+    l.lineWidth = width;
+    CGColorRef c = laser_color(1, green, green, alpha);
+    l.strokeColor = c;
+    CGColorRelease(c);
+}
+- (void)show:(NSDictionary *)f {
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES]; // no easing of our own steps
+    self.used = 0;
+    self.ring.contentsScale = self.window.backingScaleFactor;
     for (NSDictionary *stroke in f[@"ink"] ?: @[]) {
         NSArray *pts = stroke[@"p"];
         if (pts.count < 2) continue;
         double a = [stroke[@"a"] doubleValue];
-        NSBezierPath *path = [NSBezierPath bezierPath];
-        [path moveToPoint:[self at:pts[0]]];
-        for (NSUInteger i = 1; i < pts.count; i++) [path lineToPoint:[self at:pts[i]]];
-        path.lineCapStyle = NSLineCapStyleRound; path.lineJoinStyle = NSLineJoinStyleRound;
-        [[NSColor colorWithSRGBRed:1 green:0.12 blue:0.12 alpha:0.28 * a] setStroke]; path.lineWidth = 14; [path stroke];
-        [[NSColor colorWithSRGBRed:1 green:0.16 blue:0.16 alpha:0.92 * a] setStroke]; path.lineWidth = 5; [path stroke];
+        CGMutablePathRef path = CGPathCreateMutable();
+        for (NSUInteger i = 0; i < pts.count; i++) {
+            CGPoint c = [self at:pts[i]];
+            if (i == 0) CGPathMoveToPoint(path, NULL, c.x, c.y); else CGPathAddLineToPoint(path, NULL, c.x, c.y);
+        }
+        [self line:path width:14 green:0.12 alpha:0.28 * a];
+        [self line:path width:5 green:0.16 alpha:0.92 * a];
+        CGPathRelease(path);
     }
     NSArray *trail = f[@"trail"] ?: @[];
     for (NSUInteger i = 1; i < trail.count; i++) {
         double a = MIN([trail[i - 1][2] doubleValue], [trail[i][2] doubleValue]);
-        NSBezierPath *seg = [NSBezierPath bezierPath];
-        [seg moveToPoint:[self at:trail[i - 1]]]; [seg lineToPoint:[self at:trail[i]]];
-        seg.lineCapStyle = NSLineCapStyleRound; seg.lineWidth = 2 + 9 * a;
-        [[NSColor colorWithSRGBRed:1 green:0.14 blue:0.14 alpha:0.8 * a] setStroke]; [seg stroke];
+        CGPoint from = [self at:trail[i - 1]], to = [self at:trail[i]];
+        if (CGPointEqualToPoint(from, to)) continue;
+        CGMutablePathRef path = CGPathCreateMutable();
+        CGPathMoveToPoint(path, NULL, from.x, from.y);
+        CGPathAddLineToPoint(path, NULL, to.x, to.y);
+        [self line:path width:2 + 9 * a green:0.14 alpha:0.8 * a];
+        CGPathRelease(path);
     }
+    for (NSUInteger i = self.used; i < self.lines.count; i++) self.lines[i].hidden = YES;
+
     NSArray *dot = f[@"dot"];
-    if ([dot isKindOfClass:NSArray.class]) {
-        NSPoint c = [self at:dot];
-        [[NSColor colorWithSRGBRed:1 green:0.12 blue:0.12 alpha:0.35] setFill]; [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(c.x - 16, c.y - 16, 32, 32)] fill];
-        [[NSColor colorWithSRGBRed:1 green:0.12 blue:0.12 alpha:1] setFill]; [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(c.x - 8, c.y - 8, 16, 16)] fill];
-        [[NSColor colorWithSRGBRed:1 green:0.9 blue:0.9 alpha:0.9] setFill]; [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(c.x - 3, c.y - 3, 6, 6)] fill];
+    BOOL pointing = [dot isKindOfClass:NSArray.class];
+    // A finger on the glass: a ring closes round the dot; held long enough to pick up, it opens wide.
+    int touch = pointing ? [f[@"touch"] intValue] : 0;
+    self.dot.hidden = !pointing;
+    self.ring.hidden = touch <= 0;
+    if (pointing) self.dot.position = [self at:dot];
+    if (touch > 0) {
+        double r = touch == 1 ? 15 : 26;
+        CGPathRef circle = CGPathCreateWithEllipseInRect(CGRectMake(-r, -r, 2 * r, 2 * r), NULL);
+        self.ring.path = circle;
+        CGPathRelease(circle);
+        self.ring.position = [self at:dot];
+        self.ring.lineWidth = touch == 1 ? 3 : 4;
+        CGColorRef fill = laser_color(1, 0.12, 0.12, touch == 1 ? 0.35 : 0.22), edge = laser_color(1, 1, 1, 0.95);
+        self.ring.fillColor = fill;
+        self.ring.strokeColor = edge;
+        CGColorRelease(fill);
+        CGColorRelease(edge);
     }
+    [CATransaction commit];
 }
 @end
 
-static NSPanel *g_laser;
+// One click-through panel per display (macOS shows a window on one display only), made again when the
+// displays change, and on screen only while something of the laser is there.
+static NSMutableArray<NSPanel *> *g_lasers;
+static _Atomic bool g_lasersStale = true;
+
+static void lasers_changed(CGDirectDisplayID display, CGDisplayChangeSummaryFlags flags, void *info) {
+    if (!(flags & kCGDisplayBeginConfigurationFlag)) g_lasersStale = true;
+}
+
+static bool laser_touches(NSDictionary *f, CGRect desk) {
+    CGRect near = CGRectInset(desk, -30, -30); // the ring reaches past the point
+    bool (^in)(NSArray *) = ^bool(NSArray *p) { return CGRectContainsPoint(near, CGPointMake([p[0] doubleValue], [p[1] doubleValue])); };
+    if ([f[@"dot"] isKindOfClass:NSArray.class] && in(f[@"dot"])) return true;
+    for (NSArray *p in f[@"trail"] ?: @[]) if (in(p)) return true;
+    for (NSDictionary *stroke in f[@"ink"] ?: @[]) for (NSArray *p in stroke[@"p"]) if (in(p)) return true;
+    return false;
+}
 
 SD_API void sd_laser(const char *frameJson) {
     NSDictionary *f = parse_json(frameJson);
     if (![f isKindOfClass:NSDictionary.class]) return;
     dispatch_async(dispatch_get_main_queue(), ^{
-        BOOL empty = ![f[@"dot"] isKindOfClass:NSArray.class] && [f[@"trail"] count] == 0 && [f[@"ink"] count] == 0;
-        if (empty) { [g_laser orderOut:nil]; return; }
-        if (!g_laser) {
-            // One click-through panel over the whole desktop, above everything.
-            CGRect desk = CGRectNull;
+        static dispatch_once_t once;
+        dispatch_once(&once, ^{ CGDisplayRegisterReconfigurationCallback(lasers_changed, NULL); });
+        if (atomic_exchange(&g_lasersStale, false)) {
+            for (NSPanel *old in g_lasers) [old orderOut:nil];
+            g_lasers = [NSMutableArray array];
             CGDirectDisplayID ids[16]; uint32_t n = 0;
             CGGetActiveDisplayList(16, ids, &n);
-            for (uint32_t i = 0; i < n; i++) desk = CGRectUnion(desk, CGDisplayBounds(ids[i]));
-            double top = NSScreen.screens.firstObject.frame.size.height;
-            NSRect frame = NSMakeRect(desk.origin.x, top - desk.origin.y - desk.size.height, desk.size.width, desk.size.height);
-            g_laser = [[NSPanel alloc] initWithContentRect:frame styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel backing:NSBackingStoreBuffered defer:NO];
-            g_laser.opaque = NO; g_laser.backgroundColor = NSColor.clearColor; g_laser.ignoresMouseEvents = YES; g_laser.hasShadow = NO;
-            g_laser.level = NSScreenSaverWindowLevel;
-            g_laser.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorStationary | NSWindowCollectionBehaviorFullScreenAuxiliary;
-            SDLaserView *v = [[SDLaserView alloc] initWithFrame:NSMakeRect(0, 0, frame.size.width, frame.size.height)];
-            v.desk = desk;
-            g_laser.contentView = v;
+            double top = CGDisplayBounds(CGMainDisplayID()).size.height; // Cocoa's origin is bottom-left of the main display
+            for (uint32_t i = 0; i < n; i++) {
+                CGRect desk = CGDisplayBounds(ids[i]);
+                NSRect frame = NSMakeRect(desk.origin.x, top - desk.origin.y - desk.size.height, desk.size.width, desk.size.height);
+                NSPanel *p = [[NSPanel alloc] initWithContentRect:frame styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel backing:NSBackingStoreBuffered defer:NO];
+                p.opaque = NO; p.backgroundColor = NSColor.clearColor; p.ignoresMouseEvents = YES; p.hasShadow = NO;
+                p.level = NSScreenSaverWindowLevel;
+                p.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorStationary | NSWindowCollectionBehaviorFullScreenAuxiliary;
+                SDLaserView *v = [[SDLaserView alloc] initWithFrame:NSMakeRect(0, 0, frame.size.width, frame.size.height)];
+                v.desk = desk;
+                p.contentView = v;
+                [g_lasers addObject:p];
+            }
         }
-        SDLaserView *v = (SDLaserView *)g_laser.contentView;
-        v.frameData = f;
-        v.needsDisplay = YES;
-        [g_laser orderFrontRegardless];
+        for (NSPanel *p in g_lasers) {
+            SDLaserView *v = (SDLaserView *)p.contentView;
+            if (!laser_touches(f, v.desk)) { if (p.isVisible) [p orderOut:nil]; continue; }
+            [v show:f];
+            if (!p.isVisible) [p orderFrontRegardless]; // once, not every frame: see sd_overlay
+        }
     });
 }
 
 // ============================================================== the camera
+
+static _Atomic(sd_face_cb) g_faceCb;
+static atomic_bool g_faceBusy;
+
+SD_API void sd_face_track(sd_face_cb cb) { g_faceCb = cb; }
+
+// The biggest face in the frame, through Vision. Revision 3 gives continuous yaw, pitch and roll.
+static void sd_face_once(CVPixelBufferRef px, sd_face_cb cb) {
+    @autoreleasepool {
+        VNDetectFaceRectanglesRequest *req = [VNDetectFaceRectanglesRequest new];
+        req.revision = VNDetectFaceRectanglesRequestRevision3;
+        VNImageRequestHandler *handler = [[VNImageRequestHandler alloc] initWithCVPixelBuffer:px options:@{}];
+        if (![handler performRequests:@[req] error:nil]) return;
+        VNFaceObservation *best = nil;
+        for (VNFaceObservation *o in req.results)
+            if (!best || o.boundingBox.size.width > best.boundingBox.size.width) best = o;
+        if (!best) { cb(-1, -1, 0, 0, NAN, NAN, NAN, 0); return; }
+        CGRect b = best.boundingBox; // normalised, bottom-left origin
+        cb((float)(b.origin.x + b.size.width / 2), (float)(1 - (b.origin.y + b.size.height / 2)),
+           (float)b.size.width, (float)b.size.height,
+           best.yaw ? best.yaw.floatValue : NAN, best.pitch ? best.pitch.floatValue : NAN,
+           best.roll ? best.roll.floatValue : NAN, best.confidence);
+    }
+}
 
 @interface SDCamera : NSObject <AVCaptureVideoDataOutputSampleBufferDelegate>
 @property(nonatomic) sd_frame_cb cb;
@@ -1119,7 +1251,22 @@ SD_API void sd_laser(const char *frameJson) {
 @implementation SDCamera
 - (void)captureOutput:(AVCaptureOutput *)output didOutputSampleBuffer:(CMSampleBufferRef)sample fromConnection:(AVCaptureConnection *)connection {
     CVImageBufferRef px = CMSampleBufferGetImageBuffer(sample);
-    if (!px || !self.cb) return;
+    if (!px) return;
+    sd_face_cb face = g_faceCb;
+    // Off the camera's queue: finding the face takes longer than a frame has, and the hands need every
+    // frame. One at a time; frames that arrive meanwhile are skipped for the face only.
+    if (face && !atomic_exchange(&g_faceBusy, true)) {
+        static dispatch_queue_t faceQueue;
+        static dispatch_once_t once;
+        dispatch_once(&once, ^{ faceQueue = dispatch_queue_create("claude-skydive face", DISPATCH_QUEUE_SERIAL); });
+        CVPixelBufferRetain(px);
+        dispatch_async(faceQueue, ^{
+            if (g_faceCb) sd_face_once(px, face);
+            CVPixelBufferRelease(px);
+            atomic_store(&g_faceBusy, false);
+        });
+    }
+    if (!self.cb) return;
     CVPixelBufferLockBaseAddress(px, kCVPixelBufferLock_ReadOnly);
     self.cb((const uint8_t *)CVPixelBufferGetBaseAddress(px), (int)CVPixelBufferGetWidth(px), (int)CVPixelBufferGetHeight(px), (int)CVPixelBufferGetBytesPerRow(px));
     CVPixelBufferUnlockBaseAddress(px, kCVPixelBufferLock_ReadOnly);
@@ -1167,6 +1314,7 @@ SD_API int sd_camera_start(int width, int height, sd_frame_cb cb) {
 }
 
 SD_API void sd_camera_stop(void) {
+    g_faceCb = NULL;
     [g_session stopRunning];
     g_session = nil;
     g_camera = nil;
