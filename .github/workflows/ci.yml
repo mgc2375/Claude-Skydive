@@ -33,7 +33,7 @@ jobs:
       # The in-app context hook is native Windows code: check it compiles cleanly (MinGW, warnings as errors).
       - run: sudo apt-get install -y -q gcc-mingw-w64-x86-64 > /dev/null
       - run: x86_64-w64-mingw32-gcc -O2 -Wall -Wextra -Werror -Wno-cast-function-type -shared -o /tmp/mchook.dll native/mchook/mchook.c -luser32 -lpsapi
-      # Parity with the Python Laya reference runs where the model is on disk (LAYA_CHECKPOINT); skipped here.
+      # The ONNX export, on a small model. Parity on the real one runs where it is on disk (LAYA_CHECKPOINT); skipped here.
       - run: dotnet test tests/ClaudeSkydive.Decide.Tests -c Release --no-build
 
   windows-package:

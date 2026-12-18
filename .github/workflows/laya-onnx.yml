@@ -1,7 +1,6 @@
 name: laya-onnx
-# Converts the Laya checkpoint to ONNX for the native decision model (the only step that uses
-# Python; it never runs on the PC). Download the "laya-onnx" artifact and install it with
-# scripts\install-models.ps1.
+# Converts the Laya checkpoint to ONNX for the native decision model, and checks it against the recorded
+# answers of the original. Download the "laya-onnx" artifact and install it with scripts\install-models.ps1.
 on:
   workflow_dispatch:
   push:
@@ -12,12 +11,18 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-dotnet@v4
         with:
-          python-version: "3.12"
-      - run: pip install torch --index-url https://download.pytorch.org/whl/cpu
-      - run: pip install "laya[onnx]==0.6.0" onnx onnxruntime
-      - run: python tools/laya-export/export.py --out out
+          dotnet-version: |
+            8.0.x
+            10.0.x
+      - run: dotnet build tests/ClaudeSkydive.Decide.Tests -c Release
+      - run: dotnet run --project tools/laya-export -c Release -- onnx --out out
+      - name: Parity with the original's recorded answers
+        run: |
+          export LAYA_CHECKPOINT="$(dotnet run --project tools/laya-export -c Release -- checkpoint | tail -1)"
+          export LAYA_ONNX_DIR="$PWD/out"
+          dotnet test tests/ClaudeSkydive.Decide.Tests -c Release --no-build
       - uses: actions/upload-artifact@v4
         with:
           name: laya-onnx

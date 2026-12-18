@@ -32,12 +32,12 @@ public class ParityTests
             Assert.Equal(golden[i].Choice, got[i].Choice);
             foreach (var (name, p) in golden[i].Probabilities)
                 Assert.True(Math.Abs(got[i].Probabilities[name] - p) <= tolerance,
-                    $"case {i} option {name}: native {got[i].Probabilities[name]:0.0000} vs python {p:0.0000}");
+                    $"case {i} option {name}: native {got[i].Probabilities[name]:0.0000} vs original {p:0.0000}");
         }
     }
 
     [SkippableFact("LAYA_CHECKPOINT", "LAYA_ONNX_DIR")]
-    public void The_exact_onnx_model_matches_python()
+    public void The_exact_onnx_model_matches_the_original()
     {
         var golden = Load();
         using var d = new LayaDecider(new LayaOptions { CheckpointDirectory = Checkpoint, ExactModel = Onnx("laya.onnx"), UseGpu = false });
@@ -45,7 +45,7 @@ public class ParityTests
     }
 
     [SkippableFact("LAYA_CHECKPOINT")]
-    public void The_managed_engine_matches_python()
+    public void The_managed_engine_matches_the_original()
     {
         var golden = Load();
         using var d = new LayaDecider(new LayaOptions { CheckpointDirectory = Checkpoint });

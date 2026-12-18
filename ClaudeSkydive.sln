@@ -41,6 +41,10 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ClaudeSkydive.Voice", "src\
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ClaudeSkydive.Voice.Tests", "tests\ClaudeSkydive.Voice.Tests\ClaudeSkydive.Voice.Tests.csproj", "{D460FB51-C768-409C-8DCE-3F82C6F08F50}"
 EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "tools", "tools", "{07C2787E-EAC7-C090-1BA3-A61EC2A24D84}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "laya-export", "tools\laya-export\laya-export.csproj", "{3D479E8D-48AF-4B57-8E04-EBF2CFA8A4E5}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -255,6 +259,18 @@ Global
 		{D460FB51-C768-409C-8DCE-3F82C6F08F50}.Release|x64.Build.0 = Release|Any CPU
 		{D460FB51-C768-409C-8DCE-3F82C6F08F50}.Release|x86.ActiveCfg = Release|Any CPU
 		{D460FB51-C768-409C-8DCE-3F82C6F08F50}.Release|x86.Build.0 = Release|Any CPU
+		{3D479E8D-48AF-4B57-8E04-EBF2CFA8A4E5}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{3D479E8D-48AF-4B57-8E04-EBF2CFA8A4E5}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{3D479E8D-48AF-4B57-8E04-EBF2CFA8A4E5}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{3D479E8D-48AF-4B57-8E04-EBF2CFA8A4E5}.Debug|x64.Build.0 = Debug|Any CPU
+		{3D479E8D-48AF-4B57-8E04-EBF2CFA8A4E5}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{3D479E8D-48AF-4B57-8E04-EBF2CFA8A4E5}.Debug|x86.Build.0 = Debug|Any CPU
+		{3D479E8D-48AF-4B57-8E04-EBF2CFA8A4E5}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{3D479E8D-48AF-4B57-8E04-EBF2CFA8A4E5}.Release|Any CPU.Build.0 = Release|Any CPU
+		{3D479E8D-48AF-4B57-8E04-EBF2CFA8A4E5}.Release|x64.ActiveCfg = Release|Any CPU
+		{3D479E8D-48AF-4B57-8E04-EBF2CFA8A4E5}.Release|x64.Build.0 = Release|Any CPU
+		{3D479E8D-48AF-4B57-8E04-EBF2CFA8A4E5}.Release|x86.ActiveCfg = Release|Any CPU
+		{3D479E8D-48AF-4B57-8E04-EBF2CFA8A4E5}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
@@ -277,5 +293,6 @@ Global
 		{4196DD38-6373-47D0-978E-E534261F47D1} = {9E54C5A8-F07E-4C11-9F40-9CD7E2AD89EA}
 		{B3E90E7E-B1C4-45CD-86C5-19725AE29B4B} = {CDD93541-0E8A-4609-AC3C-DE7C6C49DF93}
 		{D460FB51-C768-409C-8DCE-3F82C6F08F50} = {9E54C5A8-F07E-4C11-9F40-9CD7E2AD89EA}
+		{3D479E8D-48AF-4B57-8E04-EBF2CFA8A4E5} = {07C2787E-EAC7-C090-1BA3-A61EC2A24D84}
 	EndGlobalSection
 EndGlobal

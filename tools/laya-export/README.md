@@ -1,27 +1,32 @@
-# Laya ONNX export (build time only)
+# Laya tools (offline)
 
-The decision model runs on the PC with no Python: the official .NET Laya port prepares the text,
-and ONNX Runtime runs the model. This folder is the one step that needs Python, and it runs in CI
-(`.github/workflows/laya-onnx.yml`), never on the PC.
+C#, like the rest. The daemon never runs these.
 
-* `export.py --out DIR`: converts `convaiinnovations/laya` to `laya.onnx` (fp32, exact). It
-  writes `manifest.json` with hashes and measured parity, and refuses to publish if the graph does
-  not match PyTorch.
-* `--int8` also tries a dynamic int8 model. It is not published by default. Every variant tried
-  changed decisions:
-  * on the CI runner, 1 of 5, at high confidence
-  * here, with per-channel, reduced-range and feed-forward-only variants, 1 of 7 and in the
-    startup probes
+```bash
+dotnet run --project tools/laya-export -- onnx --out out
+dotnet run --project tools/laya-export -- golden --out golden.json
+dotnet run --project tools/laya-export -- rows decisions.jsonl rows.jsonl
+```
 
-  Laya does not quantize safely this way.
-* `golden.py cases.json > ../../tests/ClaudeSkydive.Decide.Tests/laya-golden.json`: regenerates the
-  reference answers the C# parity tests compare against.
+* `onnx` writes the checkpoint as `laya.onnx` (fp32, exact), building the graph straight from the weights
+  (`LayaGraph.cs`). It then asks it every judgment in `cases.json`, alone and as a batch, and writes nothing
+  unless the .NET Laya engine gives the same answers. `manifest.json` has the hash and the measured
+  difference. The `laya-onnx` CI workflow runs this, then the parity tests on the result.
+* `golden` writes the .NET engine's answers to `cases.json`. The committed `laya-golden.json` came from the
+  original PyTorch model; keep it while the checkpoint and the prompt stay the same.
+* `rows` turns the daemon's learning log into training rows: only decisions that turned out right.
+
+`onnx` and `golden` download the checkpoint (about 843 MB) unless given `--checkpoint DIR`.
+
+There is no int8 export. Laya does not quantize safely: every variant tried changed decisions, on the CI
+runner (1 of 5, at high confidence) and elsewhere. The decider still checks any int8 file it finds against the
+exact model before using it.
 
 Measured on a 4-core cloud VM (Linux):
 
-| Engine | Per decision | vs Python Laya |
+| Engine | Per decision | vs the original |
 |---|---|---|
-| Python Laya (PyTorch) | ~350–420 ms | reference |
+| Original Laya (PyTorch) | ~350–420 ms | reference |
 | .NET Laya (pure managed) | ~550–700 ms | identical probabilities |
 | ONNX fp32 | ~400–450 ms | identical (≤0.0006) |
 | ONNX int8 (not used) | ~135–155 ms | changed decisions on some CPUs |

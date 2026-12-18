@@ -19,9 +19,10 @@ Rules for working in this repo.
 
   All of it is testable here. `src/ClaudeSkydive.Decide` is the Laya decider (.NET 10).
   `src/ClaudeSkydive.Uia` holds the UI Automation events.
-* The decision model must stay Python-free at run time. Python exists only in `tools/laya-export` (CI). If the Laya version, the
-  checkpoint or the prompt the board sends changes, regenerate `tests/ClaudeSkydive.Decide.Tests/laya-golden.json` and run the
-  parity tests with `LAYA_CHECKPOINT` (and `LAYA_ONNX_DIR`) set.
+* There is no Python in this repository: keep it that way. Offline model work is C# too (`tools/laya-export`). If the checkpoint or
+  the prompt the board sends changes, run the parity tests with `LAYA_CHECKPOINT` (and `LAYA_ONNX_DIR`) set.
+  `tests/ClaudeSkydive.Decide.Tests/laya-golden.json` holds the original PyTorch model's answers, so replacing it (`laya-export golden`)
+  leaves only our own engine to compare with.
 * A decision below the policy thresholds never acts: it goes back to a brain (`NeedsBrain`). Destructive options need the higher threshold.
 * Direct input:
   * `native/mchook/mchook.c` and `src/ClaudeSkydive.Core/Direct/DirectInput.cs` share one protocol:
