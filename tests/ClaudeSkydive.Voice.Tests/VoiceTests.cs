@@ -379,12 +379,15 @@ public class DictationTests
         public readonly FakeCaption Caption = new();
         public readonly FakeEngine Engine = new();
         public readonly List<string> Typed = new();
+        public readonly List<string> Sent = new();
+        public string? SendFails;
         public readonly List<string> Said = new();
         public readonly Dictation D;
         public Rig(VoiceOptions? o = null)
         {
             D = new Dictation(Engine, Mic, Caption, t => { lock (Typed) Typed.Add(t); return Task.CompletedTask; },
-                o ?? new VoiceOptions { ApiKey = "k", KeepMicSeconds = 60 }, () => Clock.Now);
+                o ?? new VoiceOptions { ApiKey = "k", KeepMicSeconds = 60 }, () => Clock.Now,
+                toChat: t => { if (SendFails is { } why) throw new InvalidOperationException(why); lock (Sent) Sent.Add(t); return Task.CompletedTask; });
             D.Said += m => { lock (Said) Said.Add(m); };
         }
         public async Task Talk(int ms, int holdMs = -1)
@@ -396,7 +399,85 @@ public class DictationTests
             D.KeyUp();
             await D.Idle;
         }
+        public void DoubleTap(bool chat)
+        {
+            for (var i = 0; i < 2; i++) { D.KeyDown(chat); Clock.Advance(100); D.KeyUp(); Clock.Advance(100); }
+        }
         public void Dispose() => D.Dispose();
+    }
+
+    [Fact]
+    public async Task The_claude_key_sends_and_does_not_type()
+    {
+        using var r = new Rig();
+        r.D.KeyDown(chat: true);
+        r.Mic.Say(Audio.Tone(1000));
+        r.Clock.Advance(1000);
+        r.D.KeyUp();
+        await r.D.Idle;
+        Assert.Equal(new[] { "heard 1000 ms" }, r.Sent); // no trailing space
+        Assert.Empty(r.Typed);
+    }
+
+    [Fact]
+    public async Task Listening_on_sends_at_each_pause_until_a_tap()
+    {
+        using var r = new Rig();
+        r.DoubleTap(chat: true);
+        Assert.True(r.D.Listening);
+        r.Mic.Say(Audio.Quiet(5000));
+        var before = r.Engine.Starts; // the first tap may have opened one
+        await Task.Delay(50);
+        Assert.True(r.Engine.Starts <= 1 && r.Engine.Starts >= before, "silence is not sent anywhere");
+        r.Mic.Say(Audio.Concat(Audio.Tone(1000), Audio.Quiet(600), Audio.Tone(400), Audio.Quiet(1500))); // a short pause is thinking
+        await WaitFor(() => r.Sent.Count == 1);
+        r.Mic.Say(Audio.Concat(Audio.Tone(700), Audio.Quiet(1500)));
+        await WaitFor(() => r.Sent.Count == 2);
+        Assert.Equal(2, r.Sent.Count);
+        Assert.Empty(r.Typed);
+        r.D.KeyDown(chat: true);
+        r.D.KeyUp();
+        Assert.False(r.D.Listening);
+        r.Mic.Say(Audio.Concat(Audio.Tone(1000), Audio.Quiet(1500)));
+        await r.D.Idle;
+        Assert.Equal(2, r.Sent.Count);
+    }
+
+    [Theory]
+    [InlineData("Stop listening.", false)]
+    [InlineData("Um, uh.", true)]
+    public async Task Listening_on_sends_neither_fillers_nor_its_own_stop_word(string heard, bool goesOn)
+    {
+        using var r = new Rig();
+        r.Engine.Heard = _ => heard;
+        r.DoubleTap(chat: true);
+        r.Mic.Say(Audio.Concat(Audio.Tone(800), Audio.Quiet(1500)));
+        await WaitFor(() => r.Said.Any(m => m.Contains("nothing to send") || m.Contains("stopped by voice")));
+        Assert.Empty(r.Sent);
+        Assert.Equal(goesOn, r.D.Listening);
+    }
+
+    [Fact]
+    public async Task Steady_noise_is_not_a_voice()
+    {
+        using var r = new Rig();
+        r.DoubleTap(chat: true);
+        r.Mic.Say(Audio.Tone(4000, amp: 900)); // a fan, louder than a quiet room
+        r.Mic.Say(Audio.Concat(Audio.Tone(1000), Audio.Tone(2000, amp: 900)));
+        await WaitFor(() => r.Sent.Count > 0);
+        Assert.Single(r.Sent);
+    }
+
+    [Fact]
+    public async Task A_message_that_could_not_be_sent_is_said_plainly()
+    {
+        using var r = new Rig { SendFails = "the Claude app is not open" };
+        r.D.KeyDown(chat: true);
+        r.Mic.Say(Audio.Tone(1000));
+        r.Clock.Advance(1000);
+        r.D.KeyUp();
+        await r.D.Idle;
+        Assert.Contains(r.Caption.Shown, s => s.StartsWith("Error: Could not send it to Claude: the Claude app is not open"));
     }
 
     private static async Task WaitFor(Func<bool> done)

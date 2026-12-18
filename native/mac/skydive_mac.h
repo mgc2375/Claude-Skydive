@@ -109,6 +109,9 @@ SD_API void sd_mic_stop(void);
 /// Watch the talk key (a virtual keycode: 63 fn, 61 right option, 54 right command, 62 right control, 60 right shift,
 /// or any ordinary key such as F13 = 105): cb(1) down, cb(0) up, cb(2) another key pressed while it is held. 1 = ok.
 SD_API int sd_talk_key(int keycode, sd_tap_cb cb);
+// A message to a chat app (its box labelled "Prompt", its Send button), in the background. 1 = sent.
+SD_API int sd_chat_send(const char *bundleId, const char *utf8);
+SD_API int sd_chat_send_pid(int pid, const char *utf8);
 /// The caption while talking (state 0 listening, 1 finishing, 2 a problem, 3 a message from Claude); NULL hides it.
 SD_API void sd_caption(const char *utf8, int state);
 

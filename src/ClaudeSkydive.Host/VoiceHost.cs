@@ -25,11 +25,12 @@ public static class VoiceHost
     /// Null with the reason when there is no key.
     /// </summary>
     /// <param name="toClaude">Where "Claude, ..." instructions go; null = typed like the rest.</param>
-    public static Dictation? Create(VoiceOptions o, IMicrophone mic, ICaption? caption, Func<string, Task> type, out string why, Func<string, Task>? toClaude = null)
+    /// <param name="toChat">Sends a message to an open Claude chat (the Claude key); null = there is no such key.</param>
+    public static Dictation? Create(VoiceOptions o, IMicrophone mic, ICaption? caption, Func<string, Task> type, out string why, Func<string, Task>? toClaude = null, Func<string, Task>? toChat = null)
     {
         if (!o.HasKey) { why = "no NVIDIA API key (set NVIDIA_API_KEY or api_key in nvidia.json)"; return null; }
         why = "";
-        var d = new Dictation(Engine(o, m => Log.Info($"Voice: {m}")), mic, caption, type, o, toClaude: toClaude);
+        var d = new Dictation(Engine(o, m => Log.Info($"Voice: {m}")), mic, caption, type, o, toClaude: toClaude, toChat: toChat);
         d.Said += m => Log.Info($"Voice: {m}");
         return d;
     }

@@ -177,7 +177,7 @@ internal static class Program
         {
             typer = new VoiceTyper(arbiter);
             var ear = pipeline is null ? null : new ClaudeEar(pipeline.Hub, () => arbiter.RealPointer);
-            dictation = MacVoiceSetup.Start(typer.Type, "here", ear is null ? null : text => ear.Hear(text));
+            dictation = MacVoiceSetup.Start(typer.Type, "where you are", ear is null ? null : text => ear.Hear(text), ClaudeApp.Send);
         }
         Log.Info($"claude-skydive for macOS: {backend.VirtualScreen} ({Sd.Displays().Count} display(s)); accessibility {(ax ? "on" : "OFF")}, screen recording {(screen ? "on" : "OFF")}.");
 

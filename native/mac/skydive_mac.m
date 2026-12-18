@@ -1384,9 +1384,10 @@ SD_API void sd_mic_stop(void) {
     g_audioCb = NULL;
 }
 
-static sd_tap_cb g_talkCb;
-static int g_talkKey;
-static int g_talkHeld;
+// Each talk key with its own callback and whether it is down.
+typedef struct { int key; int held; sd_tap_cb cb; } SDTalkKey;
+static SDTalkKey g_talk[4];
+static _Atomic int g_talkCount;
 static CFMachPortRef g_talkTap;
 
 /// The device-specific flag of a modifier key (left and right told apart), or 0 for an ordinary key.
@@ -1409,33 +1410,30 @@ static CGEventRef on_talk(CGEventTapProxy proxy, CGEventType type, CGEventRef e,
     }
     if (CGEventGetIntegerValueField(e, kCGEventSourceUserData) == g_marker && g_marker != 0) return e; // our own typing
     int key = (int)CGEventGetIntegerValueField(e, kCGKeyboardEventKeycode);
-    CGEventFlags flag = talk_flag(g_talkKey);
-    if (type == kCGEventFlagsChanged) {
-        if (flag && key == g_talkKey) {
-            int down = (CGEventGetFlags(e) & flag) != 0;
-            if (down != g_talkHeld) { g_talkHeld = down; g_talkCb(down ? 1 : 0); }
-        } else if (g_talkHeld && key != g_talkKey) {
-            g_talkCb(2); // another modifier with it: a shortcut, not talking
+    if (type != kCGEventFlagsChanged && CGEventGetIntegerValueField(e, kCGKeyboardEventAutorepeat)) return e;
+    int count = g_talkCount;
+    for (int i = 0; i < count; i++) {
+        SDTalkKey *t = &g_talk[i];
+        CGEventFlags flag = talk_flag(t->key);
+        if (key == t->key && (flag != 0) == (type == kCGEventFlagsChanged)) {
+            int down = flag ? (CGEventGetFlags(e) & flag) != 0 : type == kCGEventKeyDown;
+            if (down != t->held) { t->held = down; t->cb(down ? 1 : 0); }
+        } else if (t->held && key != t->key && type != kCGEventKeyUp) {
+            t->cb(2); // another key with it: a shortcut, not talking
         }
-        return e;
     }
-    if (!flag && key == g_talkKey) {
-        if (CGEventGetIntegerValueField(e, kCGKeyboardEventAutorepeat)) return e;
-        int down = type == kCGEventKeyDown;
-        if (down != g_talkHeld) { g_talkHeld = down; g_talkCb(down ? 1 : 0); }
-        return e;
-    }
-    if (type == kCGEventKeyDown && g_talkHeld) g_talkCb(2); // another key while held: a shortcut
     return e;
 }
 
 SD_API int sd_talk_key(int keycode, sd_tap_cb cb) {
     clear_err();
-    g_talkCb = cb;
-    g_talkKey = keycode;
+    if (g_talkCount >= 4) { set_err(@"too many talk keys"); return 0; }
+    g_talk[g_talkCount] = (SDTalkKey){ .key = keycode, .held = 0, .cb = cb };
+    g_talkCount++;
+    if (g_talkTap) return 1; // already watching
     CGEventMask mask = CGEventMaskBit(kCGEventFlagsChanged) | CGEventMaskBit(kCGEventKeyDown) | CGEventMaskBit(kCGEventKeyUp);
     g_talkTap = CGEventTapCreate(kCGSessionEventTap, kCGHeadInsertEventTap, kCGEventTapOptionListenOnly, mask, on_talk, NULL);
-    if (!g_talkTap) { set_err(@"cannot watch the keyboard (System Settings > Privacy & Security > Input Monitoring)"); return 0; }
+    if (!g_talkTap) { g_talkCount--; set_err(@"cannot watch the keyboard (System Settings > Privacy & Security > Input Monitoring)"); return 0; }
     NSThread *t = [[NSThread alloc] initWithBlock:^{
         CFRunLoopSourceRef src = CFMachPortCreateRunLoopSource(NULL, g_talkTap, 0);
         CFRunLoopAddSource(CFRunLoopGetCurrent(), src, kCFRunLoopCommonModes);
@@ -1503,6 +1501,84 @@ SD_API void sd_caption(const char *utf8, int state) {
         v.needsDisplay = YES;
         if (!g_caption.isVisible) [g_caption orderFrontRegardless]; // once, not for every word: see sd_overlay
     });
+}
+
+// ============================================================== a message to a chat app
+
+static NSString *label_of(AXUIElementRef e) { return str(attr(e, kAXDescriptionAttribute)) ?: str(attr(e, kAXTitleAttribute)) ?: @""; }
+
+/// The chat's message box and its Send button, in the app's windows, front one first.
+static id chat_part(AXUIElementRef app, BOOL wantBox) {
+    __block id found = nil;
+    for (id w in attr(app, kAXWindowsAttribute) ?: @[]) {
+        int budget = 30000;
+        walk((__bridge AXUIElementRef)w, 80, &budget, ^BOOL(AXUIElementRef e, int depth) {
+            NSString *role = str(attr(e, kAXRoleAttribute));
+            if (wantBox ? [role isEqualToString:@"AXTextArea"] && [label_of(e) isEqualToString:@"Prompt"]
+                        : [role isEqualToString:@"AXButton"] && [label_of(e) hasPrefix:@"Send"] && [attr(e, kAXEnabledAttribute) boolValue])
+                found = (__bridge id)e;
+            return found == nil;
+        });
+        if (found) break;
+    }
+    return found;
+}
+
+static id wait_part(AXUIElementRef app, BOOL wantBox, double seconds) {
+    NSDate *until = [NSDate dateWithTimeIntervalSinceNow:seconds];
+    for (;;) {
+        id p = chat_part(app, wantBox);
+        if (p || until.timeIntervalSinceNow <= 0) return p;
+        usleep(60000);
+    }
+}
+
+/// Put text in a running chat app's message box and press Send, through the app itself: it need not be in
+/// front and no key is typed. A draft already in the box is put back afterwards. 1 = sent.
+SD_API int sd_chat_send_pid(int pid, const char *utf8) {
+    clear_err();
+    ax_init();
+    if (!AXIsProcessTrusted()) { set_err(@"accessibility is not allowed for this app"); return 0; }
+    @autoreleasepool {
+        NSString *text = [NSString stringWithUTF8String:utf8 ?: ""];
+        if (!text.length) { set_err(@"nothing to send"); return 0; }
+        AXUIElementRef app = AXUIElementCreateApplication(pid);
+        AXUIElementSetMessagingTimeout(app, 3);
+        id keep = CFBridgingRelease(app);
+        // Chromium apps describe their page only when asked to.
+        AXUIElementSetAttributeValue(app, CFSTR("AXManualAccessibility"), kCFBooleanTrue);
+        id box = wait_part(app, YES, 5);
+        if (!box) { set_err(@"no chat with a message box is open in it"); (void)keep; return 0; }
+        AXUIElementRef b = (__bridge AXUIElementRef)box;
+        NSString *draft = str(attr(b, kAXValueAttribute)) ?: @"";
+        if (![draft stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].length) draft = @"";
+        if (AXUIElementSetAttributeValue(b, kAXValueAttribute, (__bridge CFStringRef)text) != kAXErrorSuccess) { set_err(@"its message box took no text"); return 0; }
+        BOOL sent = NO;
+        id send = wait_part(app, NO, 3);
+        if (send && [str(attr(b, kAXValueAttribute)) containsString:[text substringToIndex:MIN(text.length, (NSUInteger)12)]]
+            && AXUIElementPerformAction((__bridge AXUIElementRef)send, kAXPressAction) == kAXErrorSuccess) {
+            // Sent once the box has let go of it.
+            NSDate *until = [NSDate dateWithTimeIntervalSinceNow:4];
+            NSString *start = [text substringToIndex:MIN(text.length, (NSUInteger)12)];
+            while (!sent && until.timeIntervalSinceNow > 0) {
+                id now = chat_part(app, YES); // a new chat may put up a new box
+                if (now) { box = now; b = (__bridge AXUIElementRef)box; }
+                sent = now && ![str(attr(b, kAXValueAttribute)) containsString:start];
+                if (!sent) usleep(60000);
+            }
+        }
+        if (!sent) set_err(send ? @"it did not take the message" : @"it has no Send button now");
+        if (draft.length || !sent) AXUIElementSetAttributeValue(b, kAXValueAttribute, (__bridge CFStringRef)draft);
+        return sent;
+    }
+}
+
+/// The same, by the app's bundle id.
+SD_API int sd_chat_send(const char *bundleId, const char *utf8) {
+    NSString *bid = [NSString stringWithUTF8String:bundleId ?: ""];
+    NSRunningApplication *a = [NSRunningApplication runningApplicationsWithBundleIdentifier:bid].firstObject;
+    if (!a) { set_err(@"the app is not open"); return 0; }
+    return sd_chat_send_pid(a.processIdentifier, utf8);
 }
 
 // ============================================================== self test window

@@ -11,8 +11,14 @@ public sealed class VoiceOptions
 {
     /// <summary>auto (live, and the short-uploads fallback if live cannot connect), live, or chunks.</summary>
     public string Mode { get; set; } = "auto";
-    /// <summary>The key to hold while talking. Default: right_ctrl on Windows, fn on macOS.</summary>
+    /// <summary>The key to hold while talking. Default: right_ctrl on Windows; on macOS fn, or right_option where fn talks to Claude.</summary>
     public string? Key { get; set; }
+    /// <summary>macOS: the key that sends what you say to the chat open in the Claude app. Default fn; "" = none.</summary>
+    public string? ClaudeKey { get; set; }
+    /// <summary>Listening on for Claude (two taps): a pause this long ends what you said and sends it.</summary>
+    public int PauseMs { get; set; } = 1200;
+    /// <summary>Listening on stops by itself after this long without a word.</summary>
+    public int ListenMinutes { get; set; } = 15;
     public string Language { get; set; } = "en-US";
     /// <summary>NVIDIA's hosted Riva endpoint (gRPC).</summary>
     public string GrpcUrl { get; set; } = "https://grpc.nvcf.nvidia.com:443";

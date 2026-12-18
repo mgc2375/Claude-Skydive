@@ -12,7 +12,7 @@ let go       -> the final text -> typed at the keyboard focus (or on the paired 
 ## Turning it on
 
 - **Windows:** `skydived --voice`. The talk key is **right Ctrl**.
-- **Mac:** `skydived --voice`. The talk key is **fn** (the globe key). If fn opens the emoji picker or Apple's
+- **Mac:** `skydived --voice`. The talk keys are **fn** (the globe key) for the Claude app and **right option** for typing (see below). If fn opens the emoji picker or Apple's
   dictation, set System Settings > Keyboard > "Press globe key to" to "Do Nothing". The first time, macOS asks for
   the microphone, and for Input Monitoring (to see the key) for the app or terminal it runs in.
 - **In the glasses app:** it is on with **Hand control** (**Hands > Voice typing**), and typed where the hand works: this
@@ -55,6 +55,22 @@ second while you talk, so on long dictations the on-screen words update less oft
 more) settles everything before it, so when you let go only the last bit is still to be heard; talking for 20 seconds
 without a pause is cut at its quietest moment.
 
+## A key for the Claude app (Mac)
+
+With `skydived --voice` on a Mac, and in the glasses app when the hand works this Mac, **fn** sends what you say to
+the chat that is open in the Claude app, from wherever you are: Claude can stay behind other windows. Typing where
+you are moves to **right option**.
+
+- **Hold fn**, talk, let go: sent.
+- **Tap fn twice** and it keeps listening. Each time you pause for about a second, what you said is sent. Tap fn again
+  or say "stop listening" to stop; after 15 minutes without a word it stops by itself. Between the things you say,
+  nothing goes to NVIDIA. Anyone in the room is heard too, and what they say is sent.
+- A draft in the message box is put back after your message has gone. If there is no Claude window with a message box,
+  the caption says so and nothing is sent.
+
+It goes through the app's accessibility layer (the box labelled "Prompt" and its Send button), so a change in the Claude
+app can break it. Set `claude_key` to another key, or to `""` for none (fn then types, as before).
+
 ## Talking to Claude
 
 Start with **"Claude, ..."** and what you say goes to the agents as your instruction instead of being typed:
@@ -89,7 +105,7 @@ Names and terms the models do not know (people, projects, "FD30S"):
 
 ## Privacy
 
-Audio leaves the machine only while you hold the key, and only to NVIDIA. The microphone stays open for 20 seconds
+Audio leaves the machine only while you hold the key (or, listening on, while there is a voice), and only to NVIDIA. The microphone stays open for 20 seconds
 after you let go (so the next start is instant, and the moment before you press is kept so the first word is not cut
 off); nothing is sent in that time. Set `keep_mic_seconds` to 0 to close it at once.
 
@@ -102,6 +118,9 @@ Next to `daemon.json`. Everything is optional:
   "mode": "auto",                 // auto | live | chunks
   "key": "right_ctrl",            // Windows: right_ctrl right_alt right_shift caps_lock scroll_lock pause insert menu f13-f20
                                   // Mac: fn right_option left_option right_cmd right_ctrl right_shift f13-f19
+  "claude_key": "fn",             // Mac: sends to the chat open in the Claude app; "" = none
+  "pause_ms": 1200,               // listening on: a pause this long sends
+  "listen_minutes": 15,           // listening on stops after this long without a word
   "language": "en-US",
   "chunk_interval_ms": 500,
   "requests_per_minute": 35,
