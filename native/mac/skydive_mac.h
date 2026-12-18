@@ -36,6 +36,8 @@ SD_API void sd_cursor(double *x, double *y);
 /// kind: 0 move, 1 down, 2 up, 3 drag. button: 0 left 1 right 2 middle 3 x1 4 x2. mods: 1 shift 2 ctrl 4 alt 8 cmd.
 /// pid 0 = the real system cursor; otherwise into that app (window = its window number). marker tags our events.
 SD_API void sd_mouse(int pid, int64_t window, int kind, double x, double y, int button, int clicks, int mods, int64_t marker);
+// Smooth scrolling in pixels, of whatever is at the point (the pointer need not be there).
+SD_API void sd_scroll_px(double x, double y, int dy, int dx, int mods, int64_t marker);
 SD_API void sd_scroll(int pid, int64_t window, double x, double y, int dy, int dx, int mods, int64_t marker);
 SD_API void sd_key(int pid, int keycode, int down, int mods, int64_t marker);
 SD_API void sd_text(int pid, const char *utf8, int64_t marker);

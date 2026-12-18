@@ -13,12 +13,14 @@ final class SpatialController: ObservableObject {
     @Published var isRunning = false
     @Published var status = "Idle"
     @Published var statusIsError = false
-    @Published var sampleRate = 0
-    @Published var yaw: Float = 0
+    /// The every-second numbers, apart so that they do not redraw the settings.
+    let stats = LiveStats()
+    private var sampleRate = 0
+    private var yaw: Float = 0
     /// Rendered frames in the last second, and how many overshot the frame
     /// deadline — the stutter metric.
-    @Published var renderFPS = 0
-    @Published var longFrames = 0
+    private var renderFPS = 0
+    private var longFrames = 0
     /// Non-nil while a gyro calibration is running.
     @Published var calibrationEndsAt: Date?
 
@@ -93,7 +95,7 @@ final class SpatialController: ObservableObject {
     let anchorStore = AnchorStore()
     @Published private(set) var anchorList: [SpatialAnchor] = []
     @Published private(set) var currentAnchorID: UUID?
-    @Published private(set) var headStatus = "Head tracking: waiting for the webcam"
+    let headStatus = LiveLine()
     @Published private(set) var anchorNote = ""
     /// The Mac webcam (via Claude-Skydive) locks the world to the room and
     /// adds parallax. Off: the IMU alone, as before.
@@ -276,7 +278,7 @@ final class SpatialController: ObservableObject {
     /// Panel pixels per captured pixel across the virtual screen. 1.0 means
     /// the desktop maps one-to-one; below that, detail is being thrown away
     /// before it ever reaches your eye.
-    @Published var pixelScale: Float = 0
+    private var pixelScale: Float = 0
 
     // MARK: Machinery
 
@@ -789,11 +791,11 @@ final class SpatialController: ObservableObject {
                 let link = GazeLink()
                 gazeLink = link
                 renderer.gazeSink = { link.sendGaze($0) }
+                // The hand drives the pointer; the head only moves the
+                // display. So the dot is only ever where Skydive is putting
+                // the pointer, never where the head happens to point.
                 renderer.aimPosition = {
                     if let aim = link.aim() { return (aim.uv, aim.state) }
-                    // No hand in view (or Skydive not running): a faint
-                    // reticle where the head points.
-                    if let gaze = link.lastGaze { return (gaze, 4) }
                     return nil
                 }
                 Self.appendLog("remote: look and pinch on — gaze to 127.0.0.1:\(GazeLink.gazePort), aim from :\(GazeLink.aimPort)")
@@ -1317,18 +1319,23 @@ final class SpatialController: ObservableObject {
     func resetHolo() { holo?.replace() }
 
     private func refreshHoloStatus() {
-        guard let holo else { holoStatus = "Holo: not running"; return }
+        let text = holoStatusText()
+        if text != holoStatus { holoStatus = text }
+    }
+
+    private func holoStatusText() -> String {
+        guard let holo else { return "Holo: not running" }
         let model = holo.model
         if !holoClient.isConnected {
-            holoStatus = "Holo: Claude-Skydive (--gaze) not running on this Mac"
+            return "Holo: Claude-Skydive (--gaze) not running on this Mac"
         } else if let error = model.lastError, holoMode {
-            holoStatus = "Holo: \(error)"
+            return "Holo: \(error)"
         } else if !holoMode {
-            holoStatus = "Holo: ready (⌃⌥H, or both hands ✌️ held)"
+            return "Holo: ready (⌃⌥H, or both hands ✌️ held)"
         } else if !model.hasGeometry {
-            holoStatus = "Holo: waiting for Revit's 3D view…"
+            return "Holo: waiting for Revit's 3D view…"
         } else {
-            holoStatus = String(format: "Holo: %@ — %d elements, %.1fk triangles%@%@",
+            return String(format: "Holo: %@ — %d elements, %.1fk triangles%@%@",
                                 model.title, model.elementCount, Double(model.triangles) / 1000,
                                 model.complete ? "" : " (arriving…)", model.truncated ? ", cut at the limit" : "")
         }
@@ -1686,12 +1693,16 @@ final class SpatialController: ObservableObject {
                 // Glasses-only has one visible desktop — nowhere to get
                 // stranded. The mirror source hides the glasses' own desktop
                 // under the overlay; list whatever landed there.
-                self.strandedApps = self.source == .glassesOnly
+                let stranded = self.source == .glassesOnly
                     ? []
                     : self.displays.strandedWindowOwners()
+                // Publishing lays out the settings again, changed or not.
+                if stranded != self.strandedApps { self.strandedApps = stranded }
                 if let renderer = self.renderer, self.capture.pointWidth > 0 {
                     self.pixelScale = renderer.renderedWidth / Float(self.capture.pointWidth)
                 }
+                self.stats.set(.init(sampleRate: self.sampleRate, yaw: self.yaw, pixelScale: self.pixelScale,
+                                     renderFPS: self.renderFPS, longFrames: self.longFrames))
                 // Glasses set down and left alone → learn the gyro bias
                 // quietly (SpaceWalker's place-flat auto-calibration). The
                 // stillness test is the filter's own — a worn head never
@@ -1927,8 +1938,7 @@ extension SpatialController {
         headStatusTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
-                let text = self.headTracker.status
-                if text != self.headStatus { self.headStatus = text }
+                self.headStatus.set(self.headTracker.status)
             }
         }
         lastOtherApp = NSWorkspace.shared.frontmostApplication.flatMap { $0 == .current ? nil : $0 }

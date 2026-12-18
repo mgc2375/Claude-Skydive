@@ -23,3 +23,11 @@ public interface IInputBackend
     void Key(ushort vk, bool down);
     void Text(string text);
 }
+
+/// <summary>A backend that can scroll by pixels. Others get whole notches.</summary>
+public interface IPixelWheel
+{
+    /// <summary>The system scrolls what is at the given point, wherever the pointer is.</summary>
+    bool ScrollsAtPoint { get; }
+    void WheelPixels(int cursor, PointPx at, int vertical, int horizontal);
+}

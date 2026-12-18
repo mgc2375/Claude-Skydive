@@ -4,11 +4,13 @@ import Combine
 import Carbon.HIToolbox
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let controller = SpatialController()
+    private let hands = HandControl()
     private let hotkeys = Hotkeys()
     private var statusItem: NSStatusItem?
     private var settingsWindow: NSWindow?
+    private var trainingWindow: NSWindow?
     private var runObserver: AnyCancellable?
     private var settingsRescueTimer: Timer?
 
@@ -16,6 +18,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         setUpStatusItem()
         setUpHotkeys()
         showSettings()
+        // Writing to a child that has just exited must be an error, not the end of us.
+        signal(SIGPIPE, SIG_IGN)
+        hands.openTraining = { [weak self] in self?.showTraining() }
+        hands.resume()
+        if CommandLine.arguments.contains("--train") { showTraining() }
 
         // Glasses-only sessions rearrange the desktop out from under the
         // settings window, and the side screens can leave it somewhere the
@@ -77,6 +84,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         hotkeys.stop()
+        hands.shutDown()
         // Leaving the glasses in side-by-side with nothing drawing to them
         // would strand the user with an unreadable display, so this must run
         // even on an abrupt quit — and it must run to completion before the
@@ -167,17 +175,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func showSettings() {
         if settingsWindow == nil {
-            let hosting = NSHostingController(rootView: SettingsView(controller: controller))
+            let hosting = NSHostingController(rootView: SettingsView(controller: controller, hands: hands))
             let window = NSWindow(contentViewController: hosting)
             window.title = "Rokid Spatial"
             window.styleMask = [.titled, .closable, .miniaturizable]
             window.isReleasedWhenClosed = false
+            window.delegate = self
             window.center()
             settingsWindow = window
         }
         relocateSettingsIfNeeded()
         NSApp.activate(ignoringOtherApps: true)
         settingsWindow?.makeKeyAndOrderFront(nil)
+    }
+
+    private func showTraining() {
+        if trainingWindow == nil {
+            let window = NSWindow(contentViewController: NSHostingController(rootView: TrainingView(hands: hands)))
+            window.title = "Train my gestures"
+            window.styleMask = [.titled, .closable, .miniaturizable]
+            window.isReleasedWhenClosed = false
+            window.delegate = self
+            window.center()
+            trainingWindow = window
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        trainingWindow?.makeKeyAndOrderFront(nil)
+    }
+
+    /// Let a closed window go: the training window's camera preview stops, and neither keeps
+    /// drawing itself where nobody sees it.
+    func windowWillClose(_ notification: Notification) {
+        if notification.object as? NSWindow === settingsWindow {
+            settingsWindow?.contentViewController = nil
+            settingsWindow = nil
+            return
+        }
+        guard notification.object as? NSWindow === trainingWindow else { return }
+        hands.leaveTraining()
+        trainingWindow?.contentViewController = nil
+        trainingWindow = nil
     }
 
     /// During a glasses-only session, make sure the settings window sits on

@@ -6,7 +6,7 @@ namespace ClaudeSkydive.Daemon.Backends;
 /// No driver: every cursor shares Windows' one pointer, positioned exactly with SetCursorPos and
 /// clicked with SendInput. The arbiter still keeps gestures atomic; only per-cursor device identity is lost.
 /// </summary>
-internal sealed class SendInputBackend : IInputBackend
+internal sealed class SendInputBackend : IInputBackend, IPixelWheel
 {
     private readonly Dictionary<int, Buttons> _held = new();
 
@@ -54,6 +54,16 @@ internal sealed class SendInputBackend : IInputBackend
         var list = new List<INPUT>();
         if (vertical != 0) list.Add(Mouse(MOUSEEVENTF_WHEEL, unchecked((uint)(vertical * WHEEL_DELTA))));
         if (horizontal != 0) list.Add(Mouse(MOUSEEVENTF_HWHEEL, unchecked((uint)(horizontal * WHEEL_DELTA))));
+        Send(list.ToArray());
+    }
+
+    // Windows scrolls what is under the pointer, in 120ths of a notch; a notch is about 100 pixels.
+    public bool ScrollsAtPoint => false;
+    public void WheelPixels(int cursor, PointPx at, int vertical, int horizontal)
+    {
+        var list = new List<INPUT>();
+        if (vertical != 0) list.Add(Mouse(MOUSEEVENTF_WHEEL, unchecked((uint)(vertical * WHEEL_DELTA / 100))));
+        if (horizontal != 0) list.Add(Mouse(MOUSEEVENTF_HWHEEL, unchecked((uint)(-horizontal * WHEEL_DELTA / 100))));
         Send(list.ToArray());
     }
 

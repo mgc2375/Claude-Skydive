@@ -22,6 +22,25 @@ mkdir -p "${BUNDLE}/Contents/MacOS" "${BUNDLE}/Contents/Resources"
 cp ".build/release/${APP_NAME}" "${BUNDLE}/Contents/MacOS/${APP_NAME}"
 cp "Resources/AppIcon.icns" "${BUNDLE}/Contents/Resources/AppIcon.icns"
 
+# The hand tracker (Claude-Skydive's macOS program), when this folder sits in that
+# repository: carried inside the app, so there is one thing to open and one set of
+# permissions. In Resources because its many .NET files are data to code signing.
+SKYDIVE="$(cd ../.. && pwd)"
+DOTNET="$(command -v dotnet || true)"
+[ -n "${DOTNET}" ] || DOTNET="${HOME}/.dotnet/dotnet"
+HELPER="${BUNDLE}/Contents/Resources/skydive"
+if [ -f "${SKYDIVE}/src/ClaudeSkydive.Mac/ClaudeSkydive.Mac.csproj" ] && [ -x "${DOTNET}" ]; then
+    echo "› building the hand tracker"
+    "${SKYDIVE}/native/mac/build.sh"
+    RID="osx-$(uname -m | sed 's/x86_64/x64/')"
+    DOTNET_ROOT="$(dirname "${DOTNET}")" DOTNET_CLI_TELEMETRY_OPTOUT=1 "${DOTNET}" publish \
+        "${SKYDIVE}/src/ClaudeSkydive.Mac" -c Release -r "${RID}" --self-contained -o "${HELPER}" --nologo -v q
+    cp "${SKYDIVE}/native/mac/libskydive.dylib" "${HELPER}/"
+    rm -f "${HELPER}"/*.pdb
+else
+    echo "› no Claude-Skydive repository or .NET SDK: building without the hand tracker"
+fi
+
 cat > "${BUNDLE}/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -37,6 +56,7 @@ cat > "${BUNDLE}/Contents/Info.plist" <<PLIST
     <key>CFBundleIconFile</key>        <string>AppIcon</string>
     <key>LSMinimumSystemVersion</key>  <string>14.0</string>
     <key>NSHighResolutionCapable</key> <true/>
+    <key>NSCameraUsageDescription</key> <string>Tracks your hands to move the pointer, and your head to keep the screen in place. Camera images never leave this Mac.</string>
     <key>LSUIElement</key>             <true/>
 </dict>
 </plist>
@@ -55,14 +75,25 @@ PLIST
 #
 # Create the identity once with Scripts/make-signing-cert.sh.
 IDENTITY="RokidSpatial Dev"
+# An Apple Development certificate (from Xcode) works as well: it gives the app
+# a stable identity too, so permissions survive rebuilds.
+APPLE_DEV="$(security find-identity -v -p codesigning | awk -F'"' '/Apple Development/ {print $2; exit}')"
 if security find-certificate -c "${IDENTITY}" >/dev/null 2>&1; then
     echo "› signing as '${IDENTITY}'"
     SIGN_AS="${IDENTITY}"
+elif [ -n "${APPLE_DEV}" ]; then
+    echo "› signing as '${APPLE_DEV}'"
+    SIGN_AS="${APPLE_DEV}"
 else
     echo "› signing ad-hoc — no '${IDENTITY}' identity found"
     echo "  (Screen Recording permission will lapse on every rebuild;"
     echo "   run Scripts/make-signing-cert.sh to fix that)"
     SIGN_AS="-"
+fi
+if [ -d "${HELPER}" ]; then
+    find "${HELPER}" -type f \( -perm -u+x -o -name '*.dylib' \) -print0 | while IFS= read -r -d '' f; do
+        if file -b "$f" | grep -q Mach-O; then codesign --force --sign "${SIGN_AS}" --timestamp=none "$f" 2>/dev/null; fi
+    done
 fi
 codesign --force --sign "${SIGN_AS}" --timestamp=none "${BUNDLE}"
 

@@ -25,6 +25,9 @@ internal static class Hands
             "point" => new[] { true, false, false, false },
             "two" => new[] { true, true, false, false },
             "rock" => new[] { true, false, false, true },
+            "relaxed" => new[] { true, true, false, false },
+            "three" => new[] { true, true, true, false },
+            "pinch-three" => new[] { true, true, false, false }, // thumb, index and middle together
             "pinch" => new[] { true, false, false, false },        // thumb to the raised index
             "pinch-middle" => new[] { false, true, false, false }, // thumb to the raised middle finger
             _ => new[] { true, true, false, false },
@@ -36,12 +39,15 @@ internal static class Hands
             if (up[f]) { p[i + 1] = P(x, y - 45); p[i + 2] = P(x, y - 75); p[i + 3] = P(x, y - 100); }
             else { p[i + 1] = P(x, y - 25); p[i + 2] = P(x, y - 5); p[i + 3] = P(x, y + 15); }
         }
+        if (pose == "relaxed")
+            foreach (var (i, x, y) in mcp.Skip(2)) { p[i + 1] = P(x, y - 35); p[i + 2] = P(x, y - 42); p[i + 3] = P(x, y - 45); }
         // Thumb: out to the side, folded across the palm, or touching the index / middle tip.
         p[1] = P(290, 395); p[2] = P(262, 370); p[3] = P(242, 350);
         p[4] = pose switch
         {
             "palm" => P(195, 322),
             "pinch" => new Pt(p[8].X + 4, p[8].Y + 4),
+            "pinch-three" => new Pt((p[8].X + p[12].X) / 2 + 2, p[12].Y + 4),
             "pinch-middle" => new Pt(p[12].X + 4, p[12].Y + 4),
             _ => P(300, 345),
         };
@@ -97,6 +103,66 @@ public class RecognizerTests
         Assert.Contains(e, x => x.Kind == GestureKind.Down && x.Button == MouseButton.Right);
         Assert.Contains(e, x => x.Kind == GestureKind.Up && x.Button == MouseButton.Right);
         Assert.DoesNotContain(e, x => x.Button == MouseButton.Left && x.Kind == GestureKind.Down);
+    }
+
+    private static int Scrolled(IEnumerable<GestureEvent> e) => e.Where(x => x.Kind == GestureKind.Scroll).Sum(x => x.Notches);
+    private static IEnumerable<(string, float, float, int)> Stroke(int from, int frames, float perFrame, float y0 = 0) =>
+        Enumerable.Range(0, frames).Select(i => ("two", 0f, y0 + (i + 1) * perFrame, from + i * 33));
+
+    [Fact]
+    public void A_relaxed_hand_never_scrolls_however_it_moves()
+    {
+        var r = new GestureRecognizer();
+        // Ring and little finger half curled, index and middle a bit straighter: the pose that used to scroll.
+        var e = Run(r, Enumerable.Range(0, 90).Select(i => ("relaxed", 0f, (float)(40 * Math.Sin(i / 8.0)), i * 33)));
+        Assert.DoesNotContain(e, x => x.Kind == GestureKind.Scroll);
+        Assert.Contains(e, x => x.Kind == GestureKind.Move);
+    }
+
+    [Fact]
+    public void Two_fingers_in_passing_do_not_scroll()
+    {
+        var r = new GestureRecognizer();
+        var e = Run(r, Hold("palm", 0, 300).Concat(Stroke(333, 4, -10)).Concat(Hold("palm", 466, 700, dy: -40)));
+        Assert.DoesNotContain(e, x => x.Kind == GestureKind.Scroll);
+    }
+
+    [Fact]
+    public void A_comfortable_stroke_scrolls_a_long_way_and_a_quick_one_further()
+    {
+        // 144 pixels of a 480 high picture: just under a third of the camera's view.
+        var slow = Scrolled(Run(new GestureRecognizer(), Hold("two", 0, 300).Concat(Stroke(333, 36, -4)).Concat(Hold("two", 1533, 1800, dy: -144))));
+        var fast = Scrolled(Run(new GestureRecognizer(), Hold("two", 0, 300).Concat(Stroke(333, 8, -18)).Concat(Hold("two", 600, 900, dy: -144))));
+        Assert.InRange(slow, 12, 20);
+        Assert.InRange(fast, slow * 5 / 4, 45);
+        var half = new GestureRecognizer();
+        half.Apply(new HandProfile { ScrollSpeed = 0.5 });
+        Assert.InRange(Scrolled(Run(half, Hold("two", 0, 300).Concat(Stroke(333, 36, -4)).Concat(Hold("two", 1533, 1800, dy: -144)))), slow / 2 - 2, slow / 2 + 2);
+    }
+
+    [Fact]
+    public void A_shaky_scroll_goes_one_way_and_survives_a_bad_frame()
+    {
+        var r = new GestureRecognizer();
+        var rnd = new Random(5);
+        var frames = Hold("two", 0, 300).Concat(Enumerable.Range(0, 40).Select(i =>
+            (i == 20 ? "palm" : "two", 0f, -3f * i + (float)(rnd.NextDouble() - 0.5) * 5, 333 + i * 33)));
+        var n = Run(r, frames).Where(x => x.Kind == GestureKind.Scroll).Select(x => x.Notches).ToList();
+        Assert.All(n, x => Assert.True(x > 0, string.Join(" ", n)));
+        Assert.True(n.Sum() > 8, string.Join(" ", n));
+        // Holding the pose still scrolls nothing.
+        Assert.Equal(0, Scrolled(Run(new GestureRecognizer(), Enumerable.Range(0, 60).Select(i => ("two", 0f, (float)(rnd.NextDouble() - 0.5) * 5, i * 33)))));
+    }
+
+    [Fact]
+    public void The_pointer_is_where_it_was_after_a_scroll()
+    {
+        var r = new GestureRecognizer();
+        Run(r, Hold("two", 0, 300));
+        var (x, y) = (r.LastX, r.LastY);
+        Run(r, Stroke(333, 20, -6).Concat(Hold("palm", 1000, 1300, dy: -120)));
+        Assert.Equal(x, r.LastX, 2);
+        Assert.Equal(y, r.LastY, 2);
     }
 
     [Fact]
@@ -178,7 +244,8 @@ public class RecognizerTests
         // One direction all the way (the camera is mirrored, so leftward), never past where it comes to rest.
         for (var i = 1; i < xs.Count; i++) Assert.True(xs[i] <= xs[i - 1] + 1e-6, $"turned back at {i}");
         Assert.True(xs.Min() >= rest - 1e-6, $"passed its stop: {xs.Min():0.000} < {rest:0.000}");
-        Assert.True(Math.Abs(xs[^1] - xs[^4]) < 0.002, "still gliding 0.6 s after the hand stopped");
+        // It comes to rest within a few frames of the hand: no moves trickle on after that.
+        Assert.True(xs.Count <= 8 + 5, "still moving: " + string.Join(" ", xs.Select(x => x.ToString("0.000"))));
     }
 
     [Fact]
@@ -188,7 +255,7 @@ public class RecognizerTests
         var rnd = new Random(7);
         var e = Run(r, Enumerable.Range(0, 60).Select(i => ("palm", (float)(rnd.NextDouble() - 0.5) * 4, (float)(rnd.NextDouble() - 0.5) * 4, i * 33)))
             .Where(x => x.Kind == GestureKind.Move).Skip(10).Select(x => x.X).ToList();
-        Assert.True(e.Count == 0 || e.Max() - e.Min() < 0.01, $"shook {e.Max() - e.Min():0.0000}");
+        Assert.True(e.Count == 0 || e.Max() - e.Min() < 0.01, "shook: " + string.Join(" ", e.Select(x => x.ToString("0.000"))));
     }
 
     [Fact]

@@ -75,15 +75,23 @@ If your hand leaves the camera, any held button is let go.
 ## Laser pointer mode
 
 Hold a **rock sign** (index and pinky up, middle and ring folded) for under a second to switch the
-laser on or off, or start the Mac with `--laser`.
+laser on or off, or start the Mac with `--laser`. In the glasses app it starts on and the rock sign only ever
+turns it on; **Hands > Pointer** switches.
 
 | gesture | does |
 |---|---|
-| point with your index | a red laser dot follows your **fingertip**, with a glowing trail that fades in about 0.6 s |
-| pinch thumb + index | draws red ink while you hold it. Ink fades about 4 s after you let go, so it is good for circling things. |
-| open palm / fist, held | still pause / stop the agents, as in mouse mode |
+| point with your index | the mouse goes where your **fingertip** points, with a red laser dot on it and a glowing trail that fades in about 0.6 s |
+| quick pinch (thumb + index) | taps: a click where you pointed. Twice quickly is a double click |
+| pinch and move | pushes the page with your finger, any direction; let go while moving and it glides on. Touch again to stop it |
+| pinch, hold still half a second, then move | picks up and drags (windows, text, sliders) |
+| pinch, hold still, let go | long press: right click |
+| pinch thumb + middle | draws red ink while you hold it (instead of a right click). Ink fades about 4 s after you let go, so it is good for circling things. |
+| open palm, fist, held | pause and stop, as in mouse mode |
 
-The laser never moves the real mouse or clicks, so agents keep working while you point. It is drawn
+A ring closes round the dot while you touch, and opens wide once you have held long enough to drag.
+Both ends need this version for pushing the page; an older receiver ignores it.
+
+The laser is the mouse pointer with a dot on it, so agents wait while you move it, as they do for the mouse. It is drawn
 on the controlled machine:
 - **Windows:** a click-through window with real transparency.
 - **macOS:** a click-through panel drawn by libskydive.

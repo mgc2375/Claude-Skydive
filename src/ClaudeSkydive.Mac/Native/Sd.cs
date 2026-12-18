@@ -28,6 +28,7 @@ internal static unsafe class Sd
     [DllImport(Lib)] public static extern int sd_secure_input();
     [DllImport(Lib)] public static extern void sd_cursor(out double x, out double y);
     [DllImport(Lib)] public static extern void sd_mouse(int pid, long window, int kind, double x, double y, int button, int clicks, int mods, long marker);
+    [DllImport(Lib)] public static extern void sd_scroll_px(double x, double y, int dy, int dx, int mods, long marker);
     [DllImport(Lib)] public static extern void sd_scroll(int pid, long window, double x, double y, int dy, int dx, int mods, long marker);
     [DllImport(Lib)] public static extern void sd_key(int pid, int keycode, int down, int mods, long marker);
     [DllImport(Lib)] public static extern void sd_text(int pid, [MarshalAs(UnmanagedType.LPUTF8Str)] string text, long marker);

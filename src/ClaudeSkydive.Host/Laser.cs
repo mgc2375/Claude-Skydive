@@ -4,6 +4,8 @@ namespace ClaudeSkydive.Host;
 public sealed record LaserFrame(PointPx? Dot, IReadOnlyList<(PointPx At, float Alpha)> Trail, IReadOnlyList<(IReadOnlyList<PointPx> Points, float Alpha)> Ink)
 {
     public static readonly LaserFrame Empty = new(null, Array.Empty<(PointPx, float)>(), Array.Empty<(IReadOnlyList<PointPx>, float)>());
+    /// <summary>The finger: 0 off the glass, 1 on it, 2 held (ready to drag).</summary>
+    public int Touch { get; init; }
     public bool IsEmpty => Dot is null && Trail.Count == 0 && Ink.Count == 0;
 }
 
@@ -24,6 +26,9 @@ public sealed class LaserModel
     private readonly List<(List<PointPx> Points, DateTime? Ended)> _ink = new();
     private PointPx? _dot;
     private DateTime _dotAt;
+    private int _touch;
+
+    public void Touch(int how) { lock (_gate) _touch = how; }
 
     public TimeSpan TrailLife { get; init; } = TimeSpan.FromMilliseconds(600);
     public TimeSpan InkLife { get; init; } = TimeSpan.FromSeconds(4);
@@ -55,7 +60,7 @@ public sealed class LaserModel
 
     public void Off()
     {
-        lock (_gate) { _dot = null; _trail.Clear(); InkUpLocked(); }
+        lock (_gate) { _dot = null; _touch = 0; _trail.Clear(); InkUpLocked(); }
     }
 
     private void InkUpLocked()
@@ -74,7 +79,7 @@ public sealed class LaserModel
             var trail = _trail.Select(t => (t.At, (float)Math.Clamp(1 - (now - t.T) / TrailLife, 0, 1))).ToList();
             var ink = _ink.Select(i => ((IReadOnlyList<PointPx>)i.Points.ToList(),
                 i.Ended is { } e ? (float)Math.Clamp(1 - (now - e) / InkLife, 0, 1) : 1f)).ToList();
-            return new LaserFrame(_dot, trail, ink);
+            return new LaserFrame(_dot, trail, ink) { Touch = _touch };
         }
     }
 }

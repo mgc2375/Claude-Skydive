@@ -126,4 +126,31 @@ public class ClipPlannerTests
         var plan = ClipPlanner.Plan(small, new[] { new RectPx(10, 10, 100, 100) }, Array.Empty<RectPx>(), 3000);
         Assert.Empty(plan.Crops);
     }
+
+    [Fact]
+    public async Task Eyes_that_may_sleep_open_for_whoever_uses_them()
+    {
+        var hub = new PerceptionHub { SleepAfter = TimeSpan.FromMilliseconds(150) };
+        Assert.False(hub.Wanted);
+        hub.FellAsleep();
+        Assert.True(hub.Asleep);
+
+        var waking = hub.WakeAsync();
+        Assert.True(hub.Wanted);
+        Assert.False(waking.IsCompleted); // the first frame has not arrived
+        hub.AddFrame(Frames.Make(1, DateTime.UtcNow));
+        await waking;
+        Assert.False(hub.Asleep);
+
+        await Task.Delay(250);
+        Assert.False(hub.Wanted); // nobody used them for a while
+        using var stop = new CancellationTokenSource();
+        var wait = hub.WaitAsync(new WatchCondition[] { new StableCondition { Ms = 60_000 } }, TimeSpan.FromSeconds(30), stop.Token);
+        Assert.True(hub.Wanted); // someone waits for something on screen
+        stop.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => wait);
+    }
+
+    [Fact]
+    public void Eyes_stay_open_unless_told_they_may_sleep() => Assert.True(new PerceptionHub().Wanted);
 }

@@ -119,7 +119,7 @@ public sealed class Finder
     {
         lock (_gate)
         {
-            if (_textCache.TryGetValue(region, out var cached) && _eyes is not null && _eyes.Changes.LastChangeIn(region) < cached.ReadAt)
+            if (_textCache.TryGetValue(region, out var cached) && _eyes is { Asleep: false } && _eyes.Changes.LastChangeIn(region) < cached.ReadAt)
                 return cached.Hits;
         }
         var readAt = DateTime.UtcNow;

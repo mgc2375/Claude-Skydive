@@ -106,8 +106,11 @@ public sealed class ScrollGesture : Gesture
     public int Dy { get; set; }
     /// <summary>Horizontal notches: positive = right.</summary>
     public int Dx { get; set; }
+    /// <summary>Smooth scrolling in pixels, instead of notches: positive = the content moves down / right, as under a finger.</summary>
+    public int PixelY { get; set; }
+    public int PixelX { get; set; }
     public List<string>? Modifiers { get; set; }
-    public override string Describe => $"scroll {Dy} / {Dx} at ({X}, {Y})";
+    public override string Describe => PixelX != 0 || PixelY != 0 ? $"scroll {PixelY} / {PixelX} px at ({X}, {Y})" : $"scroll {Dy} / {Dx} at ({X}, {Y})";
 }
 
 /// <summary>Put the system pointer at a point and keep it there (tooltips, hover highlights, snapping previews).</summary>

@@ -60,6 +60,11 @@ public sealed class LookAndPinch
         var before = _pointer;
         foreach (var e in events)
         {
+            if (e.Kind is GestureKind.Pan or GestureKind.PanEnd or GestureKind.Touch)
+            {
+                output.Add(e); // these say themselves where they are
+                continue;
+            }
             var at = handPos ?? (e.X, e.Y);
             if (e.Kind is GestureKind.Down or GestureKind.InkDown)
             {

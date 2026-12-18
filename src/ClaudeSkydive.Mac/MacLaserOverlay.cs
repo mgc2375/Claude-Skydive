@@ -12,6 +12,7 @@ internal sealed class MacLaserOverlay : ILaserOverlay
         var json = new JsonObject
         {
             ["dot"] = f.Dot is { } d ? new JsonArray(d.X, d.Y) : null,
+            ["touch"] = f.Touch,
             ["trail"] = new JsonArray(f.Trail.Select(t => (JsonNode)new JsonArray(t.At.X, t.At.Y, Math.Round(t.Alpha, 3))).ToArray()),
             ["ink"] = new JsonArray(f.Ink.Select(i => (JsonNode)new JsonObject
             {

@@ -36,7 +36,7 @@ internal static class MacKeys
 /// The real system cursor and keyboard through CoreGraphics (the HID event tap): one pointer that the
 /// arbiter shares between cursors in turns. Double clicks carry the click count macOS needs.
 /// </summary>
-internal sealed class MacRealInput : IInputBackend
+internal sealed class MacRealInput : IInputBackend, IPixelWheel
 {
     private readonly Dictionary<int, Buttons> _buttons = new();
     private int _mods;
@@ -66,7 +66,15 @@ internal sealed class MacRealInput : IInputBackend
         var held = Held;
         var button = held.HasFlag(Buttons.Left) ? 0 : held.HasFlag(Buttons.Right) ? 1 : held != Buttons.None ? 2 : -1;
         Sd.sd_mouse(0, 0, button < 0 ? 0 : 3, to.X, to.Y, Math.Max(0, button), 0, _mods, Sd.Marker);
+        // macOS moves the pointer a moment after the event is posted (under 1 ms as a rule, 14 ms seen), so a
+        // position read straight away is the old one and the press is called off. Wait for it to land; if it
+        // never does, the caller's own check still refuses to press.
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        while (GetPointer().DistanceTo(to) > 1 && clock.ElapsedMilliseconds < ArrivalMs)
+            if (clock.ElapsedMilliseconds < 2) Thread.SpinWait(200); else Thread.Sleep(1);
     }
+
+    private const int ArrivalMs = 60;
 
     public PointPx GetPointer()
     {
@@ -97,6 +105,10 @@ internal sealed class MacRealInput : IInputBackend
 
     public void Wheel(int cursor, PointPx at, int vertical, int horizontal) =>
         Sd.sd_scroll(0, 0, at.X, at.Y, vertical, horizontal, _mods, Sd.Marker);
+
+    public bool ScrollsAtPoint => true;
+    public void WheelPixels(int cursor, PointPx at, int vertical, int horizontal) =>
+        Sd.sd_scroll_px(at.X, at.Y, vertical, horizontal, _mods, Sd.Marker);
 
     public void Key(ushort vk, bool down)
     {

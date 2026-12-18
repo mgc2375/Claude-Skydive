@@ -1,7 +1,8 @@
 # Look and pinch, through AR glasses
 
 Wear Rokid Max glasses on the Mac and see the office PC's remote-desktop window (GoToMyPC) as a
-large screen pinned in the room. Your head aims the pointer, and your hand fine-tunes and clicks.
+large screen pinned in the room. Your hand drives the pointer and clicks; your head only moves the
+display. (With `--head-aim` the head aims too and the hand fine-tunes.)
 Skydive itself runs only on the office PC; the Mac runs the webcam end and the glasses app.
 
 ```
@@ -18,15 +19,27 @@ PC needs no changes.
 
 ## Setting it up
 
-1. **Office PC:** unchanged: `skydived --gestures --gestures-relay wss://...` (see `gestures.md`).
-2. **Mac:** open your GoToMyPC session. Full screen or a large window both work.
-3. **Mac:** in rokid-spatial, pick **Glasses only**, tick **Remote PC window** (app `GoToMyPC`) and
-   **Look and pinch**, then press **Start**.
-4. **Mac:** `skydived --gestures-send wss://claude-skydive-relay.<you>.workers.dev --code XXXXX-XXXXX --gaze`
+Everything on the Mac is one app. Build and install it from this repository with
+`glasses/rokid-spatial/Scripts/make-app.sh`; the hand tracker is carried inside it.
+
+1. **Hands** tab: choose what the hand controls. **This Mac** needs nothing more. **Office PC** needs its
+   address (`wss://claude-skydive-relay.<you>.workers.dev` or `host:port`) and pairing code; the PC runs
+   `skydived --gestures --gestures-relay wss://...` (see `gestures.md`).
+2. Switch on **Hand control**. Allow the camera and, for This Mac, Accessibility.
+3. Press **Calibrate to my hand** and do the five gestures it asks for.
+4. Adjust **Speed**, **Acceleration** and **Steadiness** while you move: they apply at once.
+5. For the remote desktop: **Screen** tab, **Glasses only**, **Remote PC window**, **Look and pinch**, **Start**.
+
+The tracker still runs on its own (`skydived --gestures-send ... --gaze`) and uses the same calibration,
+saved in `hand.json` next to `daemon.json`.
 
 ## How it behaves
 
-| you | the PC's pointer |
+By default the hand alone drives the pointer: it sweeps like a trackpad (slow is fine, a quick flick
+crosses the screen; the gain follows a smoothed hand speed, so it neither shakes nor runs past where
+you stop). The head only looks around the pinned screen. The table below is for `--head-aim`:
+
+| you | the PC's pointer (`--head-aim`) |
 |---|---|
 | look at something, hand in view | goes where you look |
 | move your hand a little | nudges it (35% of the hand's travel), for small targets |
@@ -44,7 +57,6 @@ cursor:
 * white ring: hovering
 * blue: pressed
 * red: laser
-* faint ring: where your head points while no hand is in view
 
 ## The screen
 
@@ -64,3 +76,12 @@ PC as well.
 ## Holo mode
 
 For the Revit model itself as a hologram you turn with your hands, see `holo.md`.
+
+## Teaching it your gestures
+
+In the glasses app, **Hands > Train my gestures** opens a window with the webcam and the tracked hand drawn on
+it. It measures your hand, then asks for each of the eight gestures four times in a mixed order, including
+"relaxed", so a hand doing nothing is recognized as that. Repetitions that do not match the others are asked for
+again. The result is your own model (`gesture-model.json`, next to `hand.json`): hand shapes only, never a
+picture. A gesture it tells apart less than 75% of the time is left to the built-in rules. **Practise** shows what
+it sees and what it would do, without clicking anything.

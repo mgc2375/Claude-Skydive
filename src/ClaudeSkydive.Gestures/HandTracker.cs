@@ -39,6 +39,9 @@ public sealed class HandTracker : IDisposable
     public HandTracker(string palmModel, string handModel, bool gpu = true)
     {
         var so = new SessionOptions { GraphOptimizationLevel = GraphOptimizationLevel.ORT_ENABLE_ALL, IntraOpNumThreads = 2 };
+        // Its threads busy-wait for more work by default: over a core burned between camera frames.
+        so.AddSessionConfigEntry("session.intra_op.allow_spinning", "0");
+        so.AddSessionConfigEntry("session.inter_op.allow_spinning", "0");
         Device = "cpu";
         if (gpu)
         {
@@ -71,7 +74,9 @@ public sealed class HandTracker : IDisposable
     }
 
     /// <summary>Forget the hand (the next frame detects again).</summary>
-    public void Reset() { _roi = null; _rois.Clear(); }
+    public void Reset() { _roi = null; _rois.Clear(); _keeper.Reset(); }
+
+    private readonly HandKeeper _keeper = new();
 
     private readonly List<Roi> _rois = new();
     private int _frames;
@@ -113,7 +118,7 @@ public sealed class HandTracker : IDisposable
         }
         _rois.Clear();
         _rois.AddRange(kept);
-        return hands;
+        return _keeper.Next(hands, f.At, maxHands);
     }
 
     private static bool Near(Roi a, Roi b)
@@ -231,15 +236,23 @@ public sealed class HandTracker : IDisposable
         return (pts, score);
     }
 
-    /// <summary>The next frame's crop: upright on wrist to middle knuckle, around all 21 points, shifted to the fingers, 2x.</summary>
+    /// <summary>
+    /// The points MediaPipe measures the crop from: palm, knuckles and the first finger joints. The finger ends
+    /// stay out of it: with them the hand reaches the model a third too small, the size jumps as fingers
+    /// fold, and the fingertips it finds drift off the fingers.
+    /// </summary>
+    private static readonly int[] CropPoints = { 0, 1, 2, 3, 5, 6, 9, 10, 13, 14, 17, 18 };
+
+    /// <summary>The next frame's crop: upright on wrist to middle knuckle, around <see cref="CropPoints"/>, shifted to the fingers, 2x.</summary>
     internal static Roi RoiFromHand(Pt[] p)
     {
         var angle = Upright(p[Hand.Wrist], p[Hand.MiddleMcp]);
         float cos = MathF.Cos(angle), sin = MathF.Sin(angle);
         // Into the crop's own frame (inverse rotation about the wrist), take the box there.
         float minX = float.MaxValue, minY = float.MaxValue, maxX = float.MinValue, maxY = float.MinValue;
-        foreach (var q in p)
+        foreach (var i in CropPoints)
         {
+            var q = p[i];
             float dx = q.X - p[0].X, dy = q.Y - p[0].Y;
             float lx = dx * cos + dy * sin, ly = -dx * sin + dy * cos;
             minX = Math.Min(minX, lx); maxX = Math.Max(maxX, lx); minY = Math.Min(minY, ly); maxY = Math.Max(maxY, ly);

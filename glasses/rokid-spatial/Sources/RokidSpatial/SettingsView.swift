@@ -13,16 +13,18 @@ import RokidKit
 /// numbers most sessions never touch (Tuning).
 struct SettingsView: View {
     @ObservedObject var controller: SpatialController
+    @ObservedObject var hands: HandControl
 
     private enum Tab: String, CaseIterable, Identifiable {
         case screen = "Screen"
+        case hands = "Hands"
         case comfort = "Comfort"
         case anchors = "Anchors"
         case tuning = "Tuning"
         var id: String { rawValue }
     }
 
-    @State private var tab: Tab = .screen
+    @AppStorage("settingsTab") private var tab: Tab = .screen // the page is let go when its window closes
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -40,6 +42,7 @@ struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 10) {
                     switch tab {
                     case .screen: screenTab
+                    case .hands: handsTab
                     case .comfort: comfortTab
                     case .anchors: anchorsTab
                     case .tuning: tuningTab
@@ -57,7 +60,7 @@ struct SettingsView: View {
         // An explicit height is required, not a maximum. A ScrollView has no
         // intrinsic height, so `maxHeight` alone lets the hosting window
         // collapse to nothing — which it duly did, to 28 points.
-        .frame(width: 340, height: 580)
+        .frame(width: 380, height: 580)
     }
 
     // MARK: Always visible
@@ -69,12 +72,7 @@ struct SettingsView: View {
                 .foregroundStyle(controller.statusIsError ? Color.red : .secondary)
                 .fixedSize(horizontal: false, vertical: true)
             if controller.isRunning {
-                Text(String(format: "%d Hz · yaw %+.1f° · sharp %.2f× · %d fps (%d slow)",
-                            controller.sampleRate, controller.yaw, controller.pixelScale,
-                            controller.renderFPS, controller.longFrames))
-                    .font(.system(.caption2, design: .monospaced))
-                    .foregroundStyle(controller.pixelScale < 0.95 || controller.longFrames > 6
-                                     ? Color.orange : .secondary)
+                SessionStatsView(stats: controller.stats)
             }
 
             if controller.lowPowerMode {
@@ -264,6 +262,96 @@ struct SettingsView: View {
         }
     }
 
+    // MARK: Hands — the webcam pointer
+
+    private var handsTab: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Toggle("Hand control (uses the webcam)", isOn: Binding(
+                get: { hands.isOn }, set: { $0 ? hands.start() : hands.stop() }))
+            if hands.isRunning {
+                LiveLineView(line: hands.live)
+            } else {
+                Text(hands.status)
+                    .font(.caption2)
+                    .foregroundStyle(hands.isError ? Color.red : .secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if hands.needsAccessibility {
+                HStack {
+                    Text("The pointer can't move yet: turn on Rokid Spatial under Accessibility.")
+                        .font(.caption2)
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button("Open") { hands.openAccessibilitySettings() }.font(.caption)
+                }
+            }
+            labelled("Pointer") {
+                Picker("", selection: Binding(get: { hands.laser }, set: { hands.useTouch($0) })) {
+                    Text("Touch").tag(true)
+                    Text("Sweep").tag(false)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+            }
+            .disabled(!hands.isOn)
+            Text(hands.laser || !hands.isOn
+                 ? "Point with your fingertip; a pinch is a finger on glass. Quick pinch: tap. Pinch and move: push the page, flick to glide. Pinch, hold, then move: drag. Pinch, hold, let go: right click."
+                 : "Your whole hand moves the mouse like a trackpad, tuned by the sliders below. Choose Touch, or hold the rock sign, to point with a fingertip.")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            labelled("Controls") {
+                Picker("", selection: $hands.target) {
+                    ForEach(HandControl.Target.allCases) { Text($0.label).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+            }
+            .disabled(hands.isOn)
+            if hands.target == .officePC {
+                Group {
+                    TextField("wss://relay… or host:port", text: $hands.address)
+                    TextField("Pairing code", text: $hands.code)
+                    SecureField("Relay token (if set)", text: $hands.relayToken)
+                }
+                .textFieldStyle(.roundedBorder)
+                .font(.caption)
+                .disabled(hands.isOn)
+            }
+
+            Divider()
+            calibrationBox
+            Divider()
+
+            slider("Speed", value: $hands.speed, range: 0.3...3, unit: "×", format: "%.2f")
+            slider("Acceleration", value: $hands.acceleration, range: 0...1, unit: "", format: "%.2f")
+            slider("Steadiness", value: $hands.steadiness, range: 0...1, unit: "", format: "%.2f")
+            slider("Scroll speed", value: $hands.scroll, range: 0.3...3, unit: "×", format: "%.2f")
+            Text("These change the pointer as you drag them. Speed 1 crosses the screen in one comfortable sweep. More acceleration makes slow moves finer and flicks longer. More steadiness stops shake but trails your hand slightly.")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var calibrationBox: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Button(hands.scores.isEmpty ? "Train my gestures…" : "Gestures: train or practise…") { hands.openTraining() }
+                Spacer()
+                Button("Forget") { hands.forgetCalibration() }.font(.caption)
+                    .disabled(!hands.isOn)
+            }
+            Text(hands.scores.isEmpty
+                 ? "About two minutes on camera: you do each gesture a few times and it learns yours. Until then it uses general rules."
+                 : "Using your own trained gestures.")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
     // MARK: Comfort — how the session treats your body
 
     private var comfortTab: some View {
@@ -390,10 +478,7 @@ struct SettingsView: View {
             labelled("Webcam head tracking") {
                 Toggle("Lock to the room with the Mac's camera", isOn: $controller.headTracking)
                     .font(.caption)
-                Text(controller.headStatus)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                LiveLineView(line: controller.headStatus)
                 Text("Run  skydived --head-track  (or --gestures-send … --gaze). Your face in view fixes the drift and makes anchors stay put across sessions; moving your head gives parallax.")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
