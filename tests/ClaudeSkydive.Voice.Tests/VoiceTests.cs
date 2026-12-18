@@ -279,6 +279,37 @@ public class AutoSpeechTests
     }
 
     [Fact]
+    public async Task A_live_service_that_goes_quiet_is_finished_by_the_fallback()
+    {
+        await using var riva = await FakeRiva.StartAsync();
+        riva.Stall = true;
+        var o = new VoiceOptions { ApiKey = "k", GrpcUrl = riva.Url, ChunkIntervalMs = 5000, LiveFinishTimeoutMs = 300 };
+        var up = new FakeUploads();
+        using var auto = new AutoSpeech(new LiveSpeech(o), new ChunkSpeech(o, handler: up));
+        await using var s = await auto.StartAsync(default);
+        for (var i = 0; i < 10; i++) s.Push(Audio.Tone(100));
+        using var ct = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        Assert.Equal("heard 1000 ms", await s.FinishAsync(ct.Token));
+        Assert.False(ct.IsCancellationRequested); // the fallback had time left to answer in
+    }
+
+    /// <summary>Microphones give what they like: 85 ms, 93 ms... not the service's 100 ms.</summary>
+    [Theory]
+    [InlineData(37)]
+    [InlineData(85)]
+    [InlineData(130)]
+    public async Task Live_takes_whatever_blocks_the_microphone_gives(int ms)
+    {
+        await using var riva = await FakeRiva.StartAsync();
+        using var e = new LiveSpeech(new VoiceOptions { ApiKey = "k", GrpcUrl = riva.Url });
+        await using var s = await e.StartAsync(default);
+        for (var i = 0; i < 12; i++) { s.Push(Audio.Tone(ms)); await Task.Delay(5); }
+        using var ct = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        await s.FinishAsync(ct.Token);
+        Assert.Equal(12 * Pcm.Samples(ms) * 2, riva.AudioBytes); // every sample went up, none twice
+    }
+
+    [Fact]
     public async Task With_the_real_engines_a_dead_live_service_falls_back_to_uploads()
     {
         var l = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);

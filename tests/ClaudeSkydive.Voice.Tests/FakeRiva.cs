@@ -25,6 +25,8 @@ internal sealed class FakeRiva : RivaSpeechRecognition.RivaSpeechRecognitionBase
     /// <summary>Break the stream after this many audio messages (0 = never).</summary>
     public int BreakAfter;
     public bool Refuse;
+    /// <summary>Take everything and never answer or end the call.</summary>
+    public bool Stall;
 
     public static async Task<FakeRiva> StartAsync()
     {
@@ -59,6 +61,7 @@ internal sealed class FakeRiva : RivaSpeechRecognition.RivaSpeechRecognitionBase
 
     public override async Task StreamingRecognize(IAsyncStreamReader<StreamingRecognizeRequest> requests, IServerStreamWriter<StreamingRecognizeResponse> responses, ServerCallContext context)
     {
+        if (Stall) { try { await Task.Delay(Timeout.Infinite, context.CancellationToken); } catch (OperationCanceledException) { } return; }
         lock (Calls) Calls.Add("stream");
         LastHeaders = context.RequestHeaders;
         if (Refuse) throw new RpcException(new Status(StatusCode.Unauthenticated, "no key"));

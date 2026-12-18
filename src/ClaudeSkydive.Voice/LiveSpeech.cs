@@ -73,7 +73,7 @@ public sealed class LiveSpeech : ISpeechEngine, IDisposable
         catch (RpcException ex) { throw new SpeechException($"live speech unavailable: {ex.StatusCode} {ex.Status.Detail}", ex); }
         catch (OperationCanceledException ex) when (!ct.IsCancellationRequested) { throw new SpeechException($"live speech did not answer within {_o.LiveConnectTimeoutMs} ms", ex); }
         catch (HttpRequestException ex) { throw new SpeechException($"live speech unavailable: {ex.Message}", ex); }
-        return new Session(call);
+        return new Session(call, TimeSpan.FromMilliseconds(_o.LiveFinishTimeoutMs));
     }
 
     public async Task<string> TranscribeAsync(short[] samples, CancellationToken ct)
@@ -100,9 +100,12 @@ public sealed class LiveSpeech : ISpeechEngine, IDisposable
         private readonly CancellationTokenSource _cts = new();
         public event Action<string>? Partial;
 
-        public Session(AsyncDuplexStreamingCall<StreamingRecognizeRequest, StreamingRecognizeResponse> call)
+        private readonly TimeSpan _finishWithin;
+
+        public Session(AsyncDuplexStreamingCall<StreamingRecognizeRequest, StreamingRecognizeResponse> call, TimeSpan finishWithin)
         {
             _call = call;
+            _finishWithin = finishWithin;
             _writer = Task.Run(WriteLoop);
             _reader = Task.Run(ReadLoop);
         }
@@ -117,15 +120,22 @@ public sealed class LiveSpeech : ISpeechEngine, IDisposable
         {
             var piece = new MemoryStream();
             var size = Pcm.Samples(100) * 2;
-            await foreach (var b in _audio.Reader.ReadAllAsync(_cts.Token).ConfigureAwait(false))
+            async Task Send()
             {
-                piece.Write(b);
-                if (piece.Length < size && _audio.Reader.Count > 0) continue; // more is waiting: send it together
                 await _call.RequestStream.WriteAsync(new StreamingRecognizeRequest { AudioContent = ByteString.CopyFrom(piece.GetBuffer(), 0, (int)piece.Length) }, _cts.Token).ConfigureAwait(false);
                 piece.SetLength(0);
             }
-            if (piece.Length > 0)
-                await _call.RequestStream.WriteAsync(new StreamingRecognizeRequest { AudioContent = ByteString.CopyFrom(piece.GetBuffer(), 0, (int)piece.Length) }, _cts.Token).ConfigureAwait(false);
+            while (await _audio.Reader.WaitToReadAsync(_cts.Token).ConfigureAwait(false))
+            {
+                // Short blocks that are already waiting go together. (Not by asking the channel how many wait:
+                // a single-reader one cannot say, and throws.)
+                while (_audio.Reader.TryRead(out var b))
+                {
+                    piece.Write(b);
+                    if (piece.Length >= size) await Send().ConfigureAwait(false);
+                }
+                if (piece.Length > 0) await Send().ConfigureAwait(false);
+            }
             await _call.RequestStream.CompleteAsync().ConfigureAwait(false);
         }
 
@@ -154,6 +164,10 @@ public sealed class LiveSpeech : ISpeechEngine, IDisposable
         {
             _audio.Writer.TryComplete();
             using var reg = ct.Register(() => _cts.Cancel());
+            // Never wait on a call that has gone quiet, or whose sending side has died: the fallback still has time.
+            var late = false;
+            using var limit = new CancellationTokenSource(_finishWithin);
+            using var regLate = limit.Token.Register(() => { late = true; _cts.Cancel(); });
             // When the service ends the call, the sending side only learns "the call is over": the reading side has the reason.
             Exception? failed = null;
             try { await _writer.ConfigureAwait(false); } catch (Exception ex) { failed = ex; }
@@ -161,7 +175,8 @@ public sealed class LiveSpeech : ISpeechEngine, IDisposable
             switch (failed)
             {
                 case null: break;
-                case OperationCanceledException when ct.IsCancellationRequested: throw failed;
+                case not null when ct.IsCancellationRequested: throw new OperationCanceledException(ct);
+                case not null when late: throw new SpeechException($"live speech did not finish within {_finishWithin.TotalMilliseconds:0} ms", failed);
                 case RpcException rpc: throw new SpeechException($"live speech failed: {rpc.StatusCode} {rpc.Status.Detail}", rpc);
                 default: throw new SpeechException($"live speech failed: {failed.Message}", failed);
             }

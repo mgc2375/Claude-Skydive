@@ -40,7 +40,8 @@ Two ways to reach NVIDIA, picked by itself each time you start talking:
 | **Short uploads** (fallback) | parakeet-ctc-1.1b-asr | Everything said so far is uploaded every half second (HTTPS) | Words about half a second behind |
 
 If live cannot connect within 3 seconds (some networks and proxies block that kind of connection), the uploads are
-used, and live is tried again after 5 minutes. If live breaks while you are talking, everything you said is handed to
+used, and live is tried again after 5 minutes. If live breaks while you are talking, or has not settled the text
+5 seconds after you stop, everything you said is handed to
 the uploads, so nothing is lost.
 
 Measured with the uploads, on a 10.4 s recording with known words: every word right, with punctuation; words on
@@ -104,6 +105,7 @@ Next to `daemon.json`. Everything is optional:
   "chunk_interval_ms": 500,
   "requests_per_minute": 35,
   "live_connect_timeout_ms": 3000,
+  "live_finish_timeout_ms": 5000,
   "min_hold_ms": 250,
   "keep_mic_seconds": 20,
   "commands": true,

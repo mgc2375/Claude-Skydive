@@ -28,6 +28,8 @@ public sealed class VoiceOptions
     public int RequestsPerMinute { get; set; } = 35;
     /// <summary>How long live may take to answer before the fallback is used.</summary>
     public int LiveConnectTimeoutMs { get; set; } = 3000;
+    /// <summary>How long live may take to settle the text once you stop, before the fallback does it instead.</summary>
+    public int LiveFinishTimeoutMs { get; set; } = 5000;
     /// <summary>A press shorter than this is a tap, not dictation (nothing is sent).</summary>
     public int MinHoldMs { get; set; } = 250;
     /// <summary>Keep the microphone open this long after talking, so the next start is instant (0 = close at once).</summary>
