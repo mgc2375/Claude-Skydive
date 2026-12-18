@@ -75,8 +75,11 @@ public sealed class Dictation : IDisposable
     public bool Listening { get { lock (_gate) return _listening; } }
 
     /// <summary>The talk key went down.</summary>
+    public void KeyDown() => KeyDown(chat: false);
+
+    /// <summary>A talk key went down.</summary>
     /// <param name="chat">The Claude key: what is said is sent to the chat, not typed.</param>
-    public void KeyDown(bool chat = false)
+    public void KeyDown(bool chat)
     {
         if (chat && _toChat is null) return;
         if (Listening) { lock (_gate) _ignoreNextUp = true; StopListening("stopped"); return; }
