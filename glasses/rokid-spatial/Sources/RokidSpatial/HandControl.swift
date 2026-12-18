@@ -47,6 +47,20 @@ final class HandControl: ObservableObject {
 
     @Published var scroll: Float = 1 { didSet { save(scroll, "handScroll"); tune() } }
 
+    /// Hold the talk key and speak: typed where the hand works (this Mac or the office PC). Takes a restart.
+    @Published var voice = true {
+        didSet {
+            guard voice != oldValue else { return }
+            save(voice, "handVoice")
+            if isOn { restart() } else { voiceNote = "" }
+        }
+    }
+    /// How voice is doing, in words; empty when there is nothing to say.
+    @Published private(set) var voiceNote = ""
+    @Published private(set) var voiceIsError = false
+    /// What voice needs to run, once the microphone is allowed and a key was found.
+    private var voiceEnv: [String: String]?
+
     @Published private(set) var isOn = false
     @Published private(set) var status = "Off"
     /// Connection, hand and frame rate, every second while tracking runs (then shown instead of `status`).
@@ -91,6 +105,7 @@ final class HandControl: ObservableObject {
         if d.object(forKey: "handAcceleration") != nil { acceleration = d.float(forKey: "handAcceleration") }
         if d.object(forKey: "handSteadiness") != nil { steadiness = d.float(forKey: "handSteadiness") }
         if d.object(forKey: "handScroll") != nil { scroll = d.float(forKey: "handScroll") }
+        if d.object(forKey: "handVoice") != nil { voice = d.bool(forKey: "handVoice") }
     }
 
     private func save(_ value: Any, _ key: String) { UserDefaults.standard.set(value, forKey: key) }
@@ -113,7 +128,70 @@ final class HandControl: ObservableObject {
         AVCaptureDevice.requestAccess(for: .video) { allowed in
             Task { @MainActor [weak self] in
                 guard let self, self.run == mine else { return }
-                allowed ? self.launch() : self.fail("The camera is off for Rokid Spatial. Turn it on in System Settings → Privacy & Security → Camera, then switch this on again.")
+                guard allowed else { return self.fail("The camera is off for Rokid Spatial. Turn it on in System Settings → Privacy & Security → Camera, then switch this on again.") }
+                await self.prepareVoice()
+                guard self.run == mine else { return }
+                self.launch()
+            }
+        }
+    }
+
+    /// The old receiver needs a moment to give up its port and lock.
+    private func restart() {
+        shutDown()
+        let mine = run
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(2))
+            if run == mine { start() }
+        }
+    }
+
+    /// Ask for the microphone and find the NVIDIA key. Without either, the hands start without voice.
+    private func prepareVoice() async {
+        voiceEnv = nil
+        voiceIsError = false
+        voiceNote = ""
+        guard voice else { return }
+        guard await AVCaptureDevice.requestAccess(for: .audio) else {
+            return voiceFailed("The microphone is off for Rokid Spatial. Turn it on in System Settings → Privacy & Security → Microphone, then switch voice off and on.")
+        }
+        if let key = await Self.speechKey() {
+            voiceEnv = ["NVIDIA_API_KEY": key]
+        } else if FileManager.default.fileExists(atPath: FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/ClaudeSkydive/nvidia.json").path) {
+            voiceEnv = [:] // the tracker reads the key from there itself
+        } else {
+            voiceFailed("Voice needs an NVIDIA key: NVIDIA_API_KEY in your shell's profile, or api_key in nvidia.json.")
+        }
+    }
+
+    private func voiceFailed(_ why: String) {
+        voiceNote = why
+        voiceIsError = true
+        AppLog.append("voice: \(why)")
+    }
+
+    /// NVIDIA_API_KEY as a terminal would have it. An app opened from the Finder gets none of the shell's
+    /// settings, so the person's own shell is asked. Passed on to the child, never saved or logged.
+    private nonisolated static func speechKey() async -> String? {
+        let name = "NVIDIA_API_KEY"
+        if let key = ProcessInfo.processInfo.environment[name], !key.isEmpty { return key }
+        return await withCheckedContinuation { done in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let shell = Process(), output = Pipe()
+                shell.executableURL = URL(fileURLWithPath: ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh")
+                // Marked, because a profile may print things of its own.
+                shell.arguments = ["-ilc", "printf '\\n<key:%s>\\n' \"$\(name)\""]
+                shell.standardInput = FileHandle.nullDevice
+                shell.standardOutput = output
+                shell.standardError = FileHandle.nullDevice
+                guard (try? shell.run()) != nil else { return done.resume(returning: nil) }
+                // A profile that waits for something must not hold the hands up.
+                DispatchQueue.global().asyncAfter(deadline: .now() + 8) { if shell.isRunning { shell.terminate() } }
+                let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+                let line = text.split(separator: "\n").last { $0.hasPrefix("<key:") && $0.hasSuffix(">") }
+                let key = line.map { String($0.dropFirst(5).dropLast()) } ?? ""
+                done.resume(returning: key.isEmpty ? nil : key)
             }
         }
     }
@@ -222,9 +300,12 @@ final class HandControl: ObservableObject {
             if target == .officePC {
                 env["SKYDIVE_CODE"] = code
                 if !relayToken.isEmpty { env["SKYDIVE_RELAY_TOKEN"] = relayToken }
+                // Heard here, typed there.
+                env.merge(voiceEnv ?? [:]) { $1 }
             }
             tracker = try child(exe, ["--gestures-send", target == .thisMac ? "127.0.0.1" : address, "--gaze", "--app",
-                                      "--laser"], // the fingertip pointer, always: a stray rock sign must not outlast a restart
+                                      "--laser"] // the fingertip pointer, always: a stray rock sign must not outlast a restart
+                                + (target == .officePC && voiceEnv != nil ? ["--voice"] : []),
                                 name: "tracker", env: env)
             tune()
             watchAccessibility()
@@ -234,7 +315,8 @@ final class HandControl: ObservableObject {
     }
 
     private func startReceiver(_ exe: URL) throws {
-        receiver = try child(exe, ["--no-laya", "--gestures", "--app"], name: "receiver")
+        receiver = try child(exe, ["--no-laya", "--gestures", "--app"] + (voiceEnv != nil ? ["--voice"] : []),
+                             name: "receiver", env: voiceEnv ?? [:])
     }
 
     /// Something answers on the port already: one run by hand, or the last one still closing after a quick
@@ -279,6 +361,12 @@ final class HandControl: ObservableObject {
               let m = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let t = m["t"] as? String else {
             AppLog.append("hands \(name): \(line)")
+            if let off = line.range(of: "Voice is off: ") {
+                voiceNote = "Voice is off: " + line[off.upperBound...]
+                voiceIsError = true
+            } else if let hold = line.range(of: "Voice: hold "), let key = line[hold.upperBound...].split(separator: " ").first {
+                voiceNote = "Hold \(key) and talk; let go and it is typed. Tap \(key) twice to keep listening."
+            }
             return
         }
         switch t {
