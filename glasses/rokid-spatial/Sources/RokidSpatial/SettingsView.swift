@@ -320,6 +320,14 @@ struct SettingsView: View {
                 .disabled(hands.isOn)
             }
 
+            Toggle("Voice typing (NVIDIA speech)", isOn: $hands.voice)
+            if hands.voice, hands.isOn, !hands.voiceNote.isEmpty {
+                Text(hands.voiceNote)
+                    .font(.caption2)
+                    .foregroundStyle(hands.voiceIsError ? Color.red : .secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
             Divider()
             calibrationBox
             Divider()

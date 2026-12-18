@@ -1501,7 +1501,7 @@ SD_API void sd_caption(const char *utf8, int state) {
         v.text = shown;
         v.state = state;
         v.needsDisplay = YES;
-        [g_caption orderFrontRegardless];
+        if (!g_caption.isVisible) [g_caption orderFrontRegardless]; // once, not for every word: see sd_overlay
     });
 }
 

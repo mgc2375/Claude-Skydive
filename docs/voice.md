@@ -15,6 +15,8 @@ let go       -> the final text -> typed at the keyboard focus (or on the paired 
 - **Mac:** `skydived --voice`. The talk key is **fn** (the globe key). If fn opens the emoji picker or Apple's
   dictation, set System Settings > Keyboard > "Press globe key to" to "Do Nothing". The first time, macOS asks for
   the microphone, and for Input Monitoring (to see the key) for the app or terminal it runs in.
+- **In the glasses app:** it is on with **Hand control** (**Hands > Voice typing**), and typed where the hand works: this
+  Mac or the office PC. The key comes from your shell's `NVIDIA_API_KEY`, or `nvidia.json`.
 - **Talk on the Mac, typed on the office PC:** the PC runs `skydived --gestures` (as for webcam gestures) and the
   Mac runs `skydived --voice-send <office-pc> --code <pairing code>`. Use a `wss://...` relay address instead of
   the PC's name to go through your Cloudflare relay. With webcam gestures too, add `--voice` to
