@@ -36,6 +36,7 @@ public sealed class Dictation : IDisposable
     private readonly Func<DateTime> _now;
     private readonly object _gate = new();
     private Utterance? _current;
+    private Utterance? _tail; // just released: its last word may still be coming
     private readonly short[] _preRoll = new short[Pcm.Samples(300)];
     private int _preRollFill, _preRollAt;
     private Task _typed = Task.CompletedTask;
@@ -66,7 +67,7 @@ public sealed class Dictation : IDisposable
         lock (_gate)
         {
             // Hands-free: a tap while it listens ends it (and the tap's own key-up is not a tap).
-            if (_current is { HandsFree: true } free) { finish = free; _current = null; _ignoreNextUp = true; }
+            if (_current is { HandsFree: true } free) { finish = free; _current = null; _tail = free; _ignoreNextUp = true; }
         }
         if (finish is not null) { Finish(finish); return; }
         lock (_gate)
@@ -107,7 +108,7 @@ public sealed class Dictation : IDisposable
             {
                 if (t.IsCanceled) return;
                 bool mine;
-                lock (_gate) { mine = ReferenceEquals(_current, u); if (mine) _current = null; }
+                lock (_gate) { mine = ReferenceEquals(_current, u); if (mine) { _current = null; _tail = u; } }
                 if (mine) { Said?.Invoke($"voice: hands-free stopped after {MaxHandsFree.TotalMinutes:0} minutes"); Finish(u); }
             }, TaskScheduler.Default);
         }
@@ -139,7 +140,7 @@ public sealed class Dictation : IDisposable
         Utterance? u;
         lock (_gate)
         {
-            u = _current;
+            u = _current ?? _tail;
             if (u is null)
             {
                 foreach (var v in samples)
@@ -181,12 +182,12 @@ public sealed class Dictation : IDisposable
         {
             if (_ignoreNextUp) { _ignoreNextUp = false; return; }
             if (_current is { HandsFree: true }) return; // hands-free: keep listening
-            u = _current; _current = null;
+            u = _current; _current = null; _tail = u;
         }
         if (u is null) return;
         if (_now() - u.Down < TimeSpan.FromMilliseconds(_o.MinHoldMs))
         {
-            lock (_gate) _lastTap = _now();
+            lock (_gate) { _lastTap = _now(); _tail = null; }
             u.Done = true;
             u.Cancel.Cancel();
             _ = DisposeLater(u);
@@ -240,6 +241,8 @@ public sealed class Dictation : IDisposable
     {
         try
         {
+            await Task.Delay(Math.Max(0, _o.TailMs)).ConfigureAwait(false);
+            lock (_gate) if (ReferenceEquals(_tail, u)) _tail = null;
             await (u.Started ?? Task.CompletedTask).ConfigureAwait(false);
             ISpeechSession? s;
             lock (u.Audio) s = u.Session;

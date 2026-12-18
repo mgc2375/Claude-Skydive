@@ -24,6 +24,8 @@ internal sealed class FakeUploads : HttpMessageHandler
     public readonly List<(string FunctionId, string? Auth, string Language, string FileType, short[] Samples)> Seen = new();
     public Func<short[], string> Answer = s => $"heard {s.Length / 16} ms";
     public HttpStatusCode Status = HttpStatusCode.OK;
+    /// <summary>Only this many uploads get Status; then they work (-1 = all of them).</summary>
+    public int Failures = -1;
     public TimeSpan Delay = TimeSpan.Zero;
 
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
@@ -39,7 +41,7 @@ internal sealed class FakeUploads : HttpMessageHandler
         }
         lock (Seen) Seen.Add((request.Headers.GetValues("function-id").Single(), request.Headers.Authorization?.ToString(), lang, type, samples));
         if (Delay > TimeSpan.Zero) await Task.Delay(Delay, ct);
-        if (Status != HttpStatusCode.OK) return new HttpResponseMessage(Status) { Content = new StringContent("{\"error\":\"no\"}") };
+        if (Status != HttpStatusCode.OK && (Failures < 0 || Interlocked.Decrement(ref Failures) >= 0)) return new HttpResponseMessage(Status) { Content = new StringContent("{\"error\":\"no\"}") };
         var text = Answer(samples);
         return new HttpResponseMessage(HttpStatusCode.OK)
         {
@@ -83,7 +85,7 @@ internal sealed class FakeEngine : ISpeechEngine
 {
     public string Name { get; init; } = "fake";
     public Func<int, string> Heard = n => $"heard {n / 16} ms";
-    public bool FailStart, FailFinish;
+    public bool FailStart, FailFinish, FailTranscribe;
     public int Starts, Transcribes;
     public readonly List<int> Received = new();
 
@@ -97,6 +99,7 @@ internal sealed class FakeEngine : ISpeechEngine
     public Task<string> TranscribeAsync(short[] samples, CancellationToken ct)
     {
         Transcribes++;
+        if (FailTranscribe) throw new SpeechException($"{Name} refused");
         return Task.FromResult(Heard(samples.Length));
     }
 
