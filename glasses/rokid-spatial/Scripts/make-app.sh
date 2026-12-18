@@ -57,7 +57,7 @@ cat > "${BUNDLE}/Contents/Info.plist" <<PLIST
     <key>LSMinimumSystemVersion</key>  <string>14.0</string>
     <key>NSHighResolutionCapable</key> <true/>
     <key>NSCameraUsageDescription</key> <string>Tracks your hands to move the pointer, and your head to keep the screen in place. Camera images never leave this Mac.</string>
-    <key>NSMicrophoneUsageDescription</key> <string>Types what you say while you hold the talk key. The sound goes to NVIDIA's speech service only while you hold it.</string>
+    <key>NSMicrophoneUsageDescription</key> <string>Types what you say, or sends it to Claude. The sound goes to NVIDIA's speech service only while you hold a talk key, or while you speak with listening turned on.</string>
     <key>LSUIElement</key>             <true/>
 </dict>
 </plist>

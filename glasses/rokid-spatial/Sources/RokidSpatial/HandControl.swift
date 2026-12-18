@@ -364,8 +364,8 @@ final class HandControl: ObservableObject {
             if let off = line.range(of: "Voice is off: ") {
                 voiceNote = "Voice is off: " + line[off.upperBound...]
                 voiceIsError = true
-            } else if let hold = line.range(of: "Voice: hold "), let key = line[hold.upperBound...].split(separator: " ").first {
-                voiceNote = "Hold \(key) and talk; let go and it is typed. Tap \(key) twice to keep listening."
+            } else if let hold = line.range(of: "Voice: hold ") {
+                voiceNote = "Hold " + line[hold.upperBound...]
             }
             return
         }

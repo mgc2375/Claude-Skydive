@@ -182,11 +182,13 @@ public sealed class Arbiter : IDisposable
     // ------------------------------------------------------------------ pausing
 
     /// <summary>A person used the real mouse or keyboard: agents hold off for a moment.</summary>
-    public void NotifyHumanInput()
+    /// <param name="grace">How long; omitted = HumanGrace.</param>
+    public void NotifyHumanInput(TimeSpan? grace = null)
     {
         lock (_lock)
         {
-            _humanUntil = DateTime.UtcNow + _o.HumanGrace;
+            var until = DateTime.UtcNow + (grace ?? _o.HumanGrace);
+            if (until > _humanUntil) _humanUntil = until;
             Monitor.PulseAll(_lock);
         }
     }

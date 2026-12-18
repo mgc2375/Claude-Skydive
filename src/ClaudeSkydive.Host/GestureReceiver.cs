@@ -75,6 +75,7 @@ public sealed class GestureSink : IDisposable
     /// <summary>A wheel step is one line (about 10 pixels) on a Mac, but three lines or more on Windows.</summary>
     private static readonly int WheelPerNotch = OperatingSystem.IsMacOS() ? 5 : 1;
     private readonly SemaphoreSlim _order = new(1, 1);
+    private static readonly TimeSpan TouchGrace = TimeSpan.FromMilliseconds(400);
     private readonly ILaserOverlay? _overlay;
     private System.Threading.Timer? _laserTick;
     public LaserModel Laser { get; } = new();
@@ -139,7 +140,9 @@ public sealed class GestureSink : IDisposable
         var cursor = CursorFor(device);
         if (e.Kind != GestureKind.Move)
             lock (_gate) { _glideGen++; _pendingMove = null; if (e.Kind != GestureKind.Lost) _glide = (at.X, at.Y); }
-        if (_person && e.Kind != GestureKind.Lost) _arbiter.NotifyHumanInput(); // a person is at work: agents wait, as for the real mouse
+        // Agents wait while you click, drag or push a page, and a moment after. Not while you only point: a hand
+        // in view always points somewhere, and they would never get a turn.
+        if (_person && e.Kind is not (GestureKind.Lost or GestureKind.Move or GestureKind.Laser)) _arbiter.NotifyHumanInput(TouchGrace);
         try
         {
             switch (e.Kind)
@@ -242,7 +245,7 @@ public sealed class GestureSink : IDisposable
             last = now;
             if (x != 0 || y != 0)
             {
-                if (_person) _arbiter.NotifyHumanInput();
+                if (_person) _arbiter.NotifyHumanInput(TouchGrace);
                 try { await Run(cursor, new ScrollGesture { X = at.X, Y = at.Y, PixelX = Math.Clamp(x, -5000, 5000), PixelY = Math.Clamp(y, -5000, 5000) }).ConfigureAwait(false); }
                 catch (GestureException) { lock (_gate) _pan.Stop(); }
             }

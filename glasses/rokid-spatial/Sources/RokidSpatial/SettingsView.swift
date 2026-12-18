@@ -320,7 +320,7 @@ struct SettingsView: View {
                 .disabled(hands.isOn)
             }
 
-            Toggle("Voice typing (NVIDIA speech)", isOn: $hands.voice)
+            Toggle("Voice: talk to Claude and type (NVIDIA speech)", isOn: $hands.voice)
             if hands.voice, hands.isOn, !hands.voiceNote.isEmpty {
                 Text(hands.voiceNote)
                     .font(.caption2)

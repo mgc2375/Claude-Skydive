@@ -43,6 +43,37 @@ public class GestureEndToEndTests
     }
 
     [Fact]
+    public async Task A_hand_that_only_points_never_holds_agents_up()
+    {
+        var backend = new FakeBackend();
+        using var arbiter = new Arbiter(backend);
+        var agent = arbiter.Acquire("agent").Id;
+        using var sink = new GestureSink(arbiter, null, () => new RectPx(0, 0, 1920, 1080), person: true);
+        using var stop = new CancellationTokenSource();
+        var pointing = Task.Run(async () =>
+        {
+            for (var i = 0; !stop.IsCancellationRequested; i++)
+            {
+                await sink.OnEvent("mac", new GestureEvent(GestureKind.Laser, 0.2 + i % 50 * 0.01, 0.5));
+                await sink.OnEvent("mac", new GestureEvent(GestureKind.Move, 0.2 + i % 50 * 0.01, 0.5));
+                await Task.Delay(30);
+            }
+        });
+        await Task.Delay(300);
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        await arbiter.RunAsync(agent, new ClickGesture { X = 5, Y = 5 }).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(sw.ElapsedMilliseconds < 1500, $"waited {sw.ElapsedMilliseconds} ms"); // it used to wait for the hand to go
+        // A click of the hand still holds them for a moment.
+        await sink.OnEvent("mac", new GestureEvent(GestureKind.Down, 0.5, 0.5));
+        await sink.OnEvent("mac", new GestureEvent(GestureKind.Up, 0.5, 0.5));
+        sw.Restart();
+        await arbiter.RunAsync(agent, new ClickGesture { X = 5, Y = 5 }).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(sw.ElapsedMilliseconds >= 200, $"waited only {sw.ElapsedMilliseconds} ms");
+        stop.Cancel();
+        await pointing;
+    }
+
+    [Fact]
     public async Task A_sender_with_the_wrong_code_does_nothing()
     {
         var backend = new FakeBackend();

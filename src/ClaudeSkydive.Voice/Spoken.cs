@@ -38,6 +38,15 @@ public static class Spoken
         return char.ToUpperInvariant(rest[0]) + rest[1..];
     }
 
+    private static readonly Regex Filler = new(@"^\W*(?:(?:u+h+|u+m+|e+r+m*|a+h+|m+h*m+|h+m+)\W*)+$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    private static readonly Regex StopListening = new(@"^\W*(?:(?:ok|okay|claude)\W+)?stop listening\W*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    /// <summary>Only "um", "uh", "hmm": not worth a message.</summary>
+    public static bool IsFiller(string heard) => Filler.IsMatch(heard);
+
+    /// <summary>"Stop listening", and nothing else.</summary>
+    public static bool IsStopListening(string heard) => StopListening.IsMatch(heard);
+
     /// <summary>The text to type; empty when there is nothing to type (silence, or "scratch that").</summary>
     public static string ToTyped(string heard, bool commands, bool trailingSpace)
     {
