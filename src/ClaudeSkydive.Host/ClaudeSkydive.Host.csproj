@@ -10,5 +10,6 @@
     <ProjectReference Include="..\ClaudeSkydive.Core\ClaudeSkydive.Core.csproj" />
     <ProjectReference Include="..\ClaudeSkydive.Decide\ClaudeSkydive.Decide.csproj" />
     <ProjectReference Include="..\ClaudeSkydive.Gestures\ClaudeSkydive.Gestures.csproj" />
+    <ProjectReference Include="..\ClaudeSkydive.Voice\ClaudeSkydive.Voice.csproj" />
   </ItemGroup>
 </Project>

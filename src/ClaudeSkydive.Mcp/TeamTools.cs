@@ -94,6 +94,20 @@ public static class TeamTools
             return Text($"Note left: {r.Note.Line()}");
         });
 
+    [McpServerTool(Name = "tell_user")]
+    [Description("Show the person a short message in the caption at the bottom of their screen (one line; a few seconds). " +
+                 "Use it to answer what they said to you (said events), say a job is done, or ask a quick question - " +
+                 "they answer by talking (\"Claude, ...\"). Keep it short: \"Done: 14 doors tagged on Level 2.\"")]
+    public static Task<CallToolResult> Tell(CursorSession s, string text,
+        [Description("How long to show it, 2-30 s (default 6).")] int seconds = 6,
+        [Description(BrainDoc)] string? brain = null, CancellationToken ct = default) =>
+        Guard(async () =>
+        {
+            s = s.ForBrain(brain);
+            await s.Daemon.CallAsync<System.Text.Json.Nodes.JsonObject>(LiveMethods.Tell, new TellParams { Text = text, Seconds = seconds, Brain = s.BrainName }, ct);
+            return Text("Shown.");
+        });
+
     [McpServerTool(Name = "team_status", ReadOnly = true)]
     [Description("The team: every area, who has it, what is done or blocked, and which brains are active.")]
     public static Task<CallToolResult> Status(CursorSession s, [Description(BrainDoc)] string? brain = null, CancellationToken ct = default) =>

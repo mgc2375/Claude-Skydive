@@ -140,6 +140,7 @@ public sealed class PerceptionHub
         StableCondition st => now - Max(since, Changes.LastChangeIn(Region(st.Region))) >= TimeSpan.FromMilliseconds(st.Ms)
                               && LastFrameAt >= now - TimeSpan.FromMilliseconds(Math.Max(500, st.Ms)),
         UiCondition ui => EventsAfter(sinceSeq, MaxEvents).Any(ui.Matches),
+        SaidCondition said => EventsAfter(sinceSeq, MaxEvents).Any(said.Matches),
         SeenCondition or ControlCondition or LooksCondition => false, // answered by the waiter's own looking loop
         _ => false,
     };

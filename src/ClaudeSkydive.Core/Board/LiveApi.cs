@@ -28,6 +28,8 @@ public sealed class LiveServices
     public TeamBoard Team { get; init; } = new();
     /// <summary>What each brain has been shown, so brains sharing one connection (helper agents) each see their own news.</summary>
     public System.Collections.Concurrent.ConcurrentDictionary<string, LookState> Looks { get; } = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>Show the person a short message from Claude (text, seconds) in the caption; null where there is no caption.</summary>
+    public Action<string, int>? Tell { get; set; }
 }
 
 public static class LiveMethods
@@ -47,9 +49,10 @@ public static class LiveMethods
     public const string TeamRelease = "team.release";
     public const string TeamNote = "team.note";
     public const string TeamStatus = "team.status";
+    public const string Tell = "user.tell";
     public static readonly IReadOnlySet<string> All = new HashSet<string>
     {
-        Look, Post, List, Cancel, Remember, Read, Routines, UiTree, UiFind, UiAt, TeamPlan, TeamClaim, TeamRelease, TeamNote, TeamStatus,
+        Look, Post, List, Cancel, Remember, Read, Routines, UiTree, UiFind, UiAt, TeamPlan, TeamClaim, TeamRelease, TeamNote, TeamStatus, Tell,
     };
 }
 
@@ -190,6 +193,13 @@ public sealed class TeamReleaseParams
     public string? Outcome { get; set; }
 }
 
+public sealed class TellParams
+{
+    public string Text { get; set; } = "";
+    public int Seconds { get; set; } = 6;
+    public string? Brain { get; set; }
+}
+
 public sealed class TeamNoteParams
 {
     public string? Brain { get; set; }
@@ -265,6 +275,17 @@ public static class LiveApi
             {
                 var rp = Read<TeamReleaseParams>();
                 return new { area = live.Team.Release(Who(rp.Brain), rp.Area, rp.State, rp.Outcome), status = live.Team.Status(rp.Brain) };
+            }
+            case LiveMethods.Tell:
+            {
+                var tp = Read<TellParams>();
+                var text = tp.Text.Trim();
+                if (text.Length == 0) throw new GestureException(ErrorCodes.BadRequest, "text is the message for the person.");
+                if (text.Length > 300) text = text[..297] + "...";
+                var tell = live.Tell ?? throw new GestureException(ErrorCodes.Failed, "this machine has no caption to show messages in.");
+                tell(text, Math.Clamp(tp.Seconds, 2, 30));
+                live.Eyes.Add(PerceptionEvent.Note, $"{tp.Brain ?? "Claude"} told the user: {text}");
+                return new { shown = text };
             }
             case LiveMethods.TeamNote:
             {
@@ -383,8 +404,8 @@ public static class LiveApi
         var changed = first ? Array.Empty<RectPx>() : live.Eyes.Changes.ChangedSince(since, monitor);
         var priority = all.Where(e => e.Ui?.Bounds is not null && e.Kind is UiKinds.WindowOpened or UiKinds.MenuOpened or UiKinds.Focus)
             .Select(e => e.Ui!.Bounds!.Value)
-            // Where the person pointed (webcam gestures) is always shown sharp.
-            .Concat(all.Where(e => e.Kind == PerceptionEvent.Pointing && e.Regions is { Count: > 0 }).SelectMany(e => e.Regions!))
+            // Where the person pointed (webcam gestures), or had the mouse when they spoke to Claude, is always shown sharp.
+            .Concat(all.Where(e => e.Kind is PerceptionEvent.Pointing or PerceptionEvent.Said && e.Regions is { Count: > 0 }).SelectMany(e => e.Regions!))
             .ToList();
         var plan = ClipPlanner.Plan(monitor, changed, priority, p.BudgetTokens);
         var format = p.Format?.ToLowerInvariant() == "png" ? "png" : "jpeg";

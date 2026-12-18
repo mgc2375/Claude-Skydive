@@ -19,6 +19,9 @@ public static class BrainTools
     [McpServerTool(Name = "look", ReadOnly = true)]
     [Description("See what happened since your last look: the screen (downscaled) with sharp close-ups of everything that changed, " +
                  "the events (windows, dialogs, focus, field values, hands' actions), and which of your jobs finished or need you. " +
+                 "A 'said' event is the person speaking to you (\"Claude, ...\" with their talk key): it is their instruction - do it; " +
+                 "'this' or 'here' in it means the close-up of where their mouse was. To wait for the person's next instruction, " +
+                 "look with until [{type: said}] and a long timeout_ms. " +
                  "Optionally wait first until something happens (until), so you never poll or guess delays. " +
                  "Your coordinates for jobs are pixel positions in the TOP part of this image (the full-screen view).")]
     public static Task<CallToolResult> Look(CursorSession s,
@@ -242,9 +245,10 @@ public static class BrainTools
         [Description("changed (an area changes), stable (an area stays still for ms), ui (a window/menu/focus/value event), " +
                      "seen (text, a remembered image, a control, or something described in words is on screen), gone (it is not), " +
                      "looks (a statement about the screen is true, judged by NVIDIA's vision: looks = the statement), " +
-                     "control (a control, asked of the app, is in a state: enabled, value_equals / value_contains, toggled, selected, expanded; present: false = gone).")]
+                     "control (a control, asked of the app, is in a state: enabled, value_equals / value_contains, toggled, selected, expanded; present: false = gone), " +
+                     "said (the person spoke an instruction to Claude; text: words it must contain, optional).")]
         public string Type { get; set; } = "";
-        [Description("seen/gone: the text to look for (read on the PC, no image needed).")]
+        [Description("seen/gone: the text to look for (read on the PC, no image needed). said: words the instruction must contain.")]
         public string? Text { get; set; }
         [Description("seen/gone: a remembered image's name.")]
         public string? Image { get; set; }
@@ -363,6 +367,7 @@ public static class BrainTools
         return c.Type.Trim().ToLowerInvariant() switch
         {
             "changed" => new ChangedCondition { Region = Region() },
+            "said" => new SaidCondition { TextContains = c.Text },
             "stable" => new StableCondition { Region = Region(), Ms = c.Ms ?? 300 },
             "ui" => new UiCondition { Kind = c.Kind, NameContains = c.NameContains, ControlType = c.ControlType, WindowContains = c.WindowContains, ValueContains = c.ValueContains },
             "seen" or "gone" => new SeenCondition

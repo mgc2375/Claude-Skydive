@@ -15,6 +15,10 @@ namespace ClaudeSkydive.Mac;
 ///                                                                   pointer and the head only moves the display. --head-aim: the head aims too)
 /// skydived --head-track [port]                                       local only: webcam head pose to rokid-spatial (127.0.0.1:7314)
 /// ... --app                                         run by the glasses app: live while it holds stdin, take its settings there
+///                  [--voice]                        hold the talk key (fn), talk, let go: typed where you are (NVIDIA speech, voice.json)
+/// skydived --gestures-send ... --voice             ...and what you say on this Mac is typed on that machine
+/// skydived --voice-send host[:port] | wss://relay --code CODE   voice only: talk on this Mac, typed on that machine
+/// skydived --voice-check                            record a few seconds and see which way of reaching NVIDIA's speech works here
 /// skydived --gesture-code                           print this machine's pairing code
 /// One per user. Needs Accessibility, Screen Recording and Input Monitoring for its app (or the
 /// terminal it runs in): it asks on first start and says plainly which are missing.
@@ -33,14 +37,18 @@ internal static class Program
         var app = args.Contains("--app");
         if (Arg("--gestures-send", "") is { Length: > 0 } target)
             return GestureServer.Run(target, Code(target), Arg("--name", Environment.MachineName), !args.Contains("--no-mirror"),
-                Arg("--relay-token", Environment.GetEnvironmentVariable("SKYDIVE_RELAY_TOKEN") ?? "") is { Length: > 0 } rt ? rt : null, args.Contains("--laser"), GazePort(), args.Contains("--head-aim"), app);
+                Arg("--relay-token", Environment.GetEnvironmentVariable("SKYDIVE_RELAY_TOKEN") ?? "") is { Length: > 0 } rt ? rt : null, args.Contains("--laser"), GazePort(), args.Contains("--head-aim"), app, args.Contains("--voice"));
         if (args.Contains("--head-track"))
         {
             var hi = Array.IndexOf(args, "--head-track");
             var hp = hi + 1 < args.Length && int.TryParse(args[hi + 1], out var hv) && hv is > 0 and < 65536 ? hv : Gestures.HeadLink.DefaultPort;
             return HeadTrackServer.Run(hp);
         }
+        if (Arg("--voice-send", "") is { Length: > 0 } voiceTarget)
+            return VoiceSend(voiceTarget, Arg("--code", ""), Arg("--name", Environment.MachineName), Arg("--relay-token", "") is { Length: > 0 } vrt ? vrt : null);
         if (args.Contains("--gesture-code")) { Console.WriteLine(GestureSettings.LoadOrCreate().Code); return 0; }
+        if (args.Contains("--voice-check"))
+            return VoiceCheck.RunAsync(new MacMicrophone(), Console.WriteLine).GetAwaiter().GetResult();
         if (args.Contains("--version")) { Console.WriteLine($"claude-skydive for macOS, helper v{Sd.sd_version()}"); return 0; }
 
         // --gaze turns on look and pinch (glasses app on this Mac); an optional number after it is the port.
@@ -160,16 +168,49 @@ internal static class Program
             gestures.Start();
             Console.WriteLine($"Gestures: listening on port {gs.Port}. Pairing code: {gs.Code}");
         }
+        // Voice: hold the talk key, talk, let go - typed here, as you.
+        VoiceTyper? typer = null;
+        Voice.Dictation? dictation = null;
+        // The caption also carries Claude's short messages to you (tell_user), voice on or not.
+        if (pipeline is not null) pipeline.Services.Tell = new CaptionTeller(new MacCaption(), () => dictation?.Active == true).Tell;
+        if (args.Contains("--voice"))
+        {
+            typer = new VoiceTyper(arbiter);
+            var ear = pipeline is null ? null : new ClaudeEar(pipeline.Hub, () => arbiter.RealPointer);
+            dictation = MacVoiceSetup.Start(typer.Type, "here", ear is null ? null : text => ear.Hear(text));
+        }
         Log.Info($"claude-skydive for macOS: {backend.VirtualScreen} ({Sd.Displays().Count} display(s)); accessibility {(ax ? "on" : "OFF")}, screen recording {(screen ? "on" : "OFF")}.");
 
         Console.CancelKeyPress += (_, e) => { e.Cancel = true; Sd.sd_stop(); };
         AppDomain.CurrentDomain.ProcessExit += (_, _) => Sd.sd_stop();
         if (app) AppLink.Read(_ => { }, () => Sd.sd_stop());
         Sd.sd_run(); // the main thread runs the app (markers) until stopped
+        dictation?.Dispose();
+        typer?.Dispose();
         gestures?.Dispose();
         pipeline?.Dispose();
         driver?.Dispose();
         Log.Info("Exiting.");
+        return 0;
+    }
+
+    /// <summary>Voice only: talk on this Mac, typed on the paired machine (its skydived runs with --gestures).</summary>
+    private static int VoiceSend(string target, string code, string device, string? relayToken)
+    {
+        var (host, port) = Gestures.GestureRelay.IsRelay(target) ? (target, 0)
+            : target.LastIndexOf(':') is var i and > 0 && int.TryParse(target[(i + 1)..], out var p) ? (target[..i], p) : (target, Gestures.GestureLink.DefaultPort);
+        using var sender = new Gestures.GestureSender(host, port, code, device, relayToken);
+        sender.Said += m => Console.WriteLine($"link: {m}");
+        async Task Send(System.Text.Json.Nodes.JsonObject m)
+        {
+            if (!await sender.SendMessageAsync(m, default).ConfigureAwait(false))
+                throw new InvalidOperationException($"the other machine cannot be reached ({sender.Status})");
+        }
+        using var dictation = MacVoiceSetup.Start(text => Send(VoiceMessages.Text(text)), $"on {target}", text => Send(VoiceMessages.ToClaude(text)));
+        if (dictation is null) return 2;
+        _ = sender.SendMessageAsync(new JsonObject { ["t"] = "hello" }, default); // connect now, not on the first word
+        Console.CancelKeyPress += (_, e) => { e.Cancel = true; Sd.sd_stop(); };
+        Sd.sd_run();
         return 0;
     }
 

@@ -15,6 +15,10 @@ jobs:
       # The Windows projects build (not run) here with EnableWindowsTargeting.
       - run: dotnet build ClaudeSkydive.sln -c Release
       - run: dotnet test tests/ClaudeSkydive.Tests -c Release --no-build
+      # Voice dictation, against a stand-in of NVIDIA's speech service on localhost.
+      - run: dotnet test tests/ClaudeSkydive.Voice.Tests -c Release --no-build
+      # Glasses: look and pinch, holo mode.
+      - run: dotnet test tests/ClaudeSkydive.Holo.Tests -c Release --no-build
       # Webcam gestures: recognizer, encrypted device link, receiver - and through the Cloudflare relay,
       # run locally in Cloudflare's own Workers runtime (wrangler dev).
       - uses: actions/setup-node@v4

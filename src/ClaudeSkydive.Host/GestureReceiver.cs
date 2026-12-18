@@ -339,6 +339,8 @@ public sealed class GestureReceiver : IDisposable
     private readonly GestureRelayReceiver? _relay;
     private readonly GestureSink _sink;
     private readonly HoloBridge _holo;
+    private readonly VoiceTyper _voice;
+    private readonly ClaudeEar? _ear;
     public GestureSettings Settings { get; }
 
     public GestureReceiver(Arbiter arbiter, PerceptionHub? eyes, Func<List<RectPx>> monitors, GestureSettings settings, ILaserOverlay? laser = null)
@@ -357,19 +359,35 @@ public sealed class GestureReceiver : IDisposable
         // Holo mode: the same link carries the Revit model to the Mac and picks back.
         _holo = new HoloBridge(eyes);
         _holo.Said += m => { Log.Info($"Holo: {m}"); eyes?.Add(PerceptionEvent.Note, $"holo: {m}"); };
+        // Voice: what you said on the other device, typed here.
+        _voice = new VoiceTyper(arbiter);
+        _ear = eyes is null ? null : new ClaudeEar(eyes, () => { try { return arbiter.RealPointer; } catch { return null; } });
+        async Task OnMessage(string device, System.Text.Json.Nodes.JsonNode m, GestureLink.Channel ch)
+        {
+            if (!VoiceMessages.IsVoice(m)) { await _holo.OnMac(device, m, ch).ConfigureAwait(false); return; }
+            if (VoiceMessages.TextOf(m) is not { } text) return;
+            if (VoiceMessages.IsForClaude(m))
+            {
+                if (_ear is null) { Say($"an instruction from {device} was not given to Claude: the live pipeline is off here"); return; }
+                await _ear.Hear(text, device).ConfigureAwait(false);
+                return;
+            }
+            try { await _voice.Type(text).ConfigureAwait(false); Say($"typed {text.Length} dictated character(s) from {device}"); }
+            catch (GestureException ex) { Say($"dictation from {device} not typed: {ex.Message}"); }
+        }
         // Direct (LAN, VPN, Tailscale) unless "listen" is "off"; and through the relay when one is set.
         if (!string.Equals(settings.Listen, "off", StringComparison.OrdinalIgnoreCase))
         {
             _listener = new GestureListener(IPAddress.Parse(settings.Listen), settings.Port, settings.Code, _sink.OnEvent);
             _listener.Said += Say;
-            _listener.OnMessage = _holo.OnMac;
+            _listener.OnMessage = OnMessage;
             _listener.OnChannel = _holo.OnChannel;
         }
         if (!string.IsNullOrWhiteSpace(settings.Relay))
         {
             _relay = new GestureRelayReceiver(settings.Relay, settings.Code, settings.RelayToken, _sink.OnEvent);
             _relay.Said += Say;
-            _relay.OnMessage = _holo.OnMac;
+            _relay.OnMessage = OnMessage;
             _relay.OnChannel = _holo.OnChannel;
         }
     }
@@ -389,6 +407,7 @@ public sealed class GestureReceiver : IDisposable
         _listener?.Dispose();
         _relay?.Dispose();
         _holo.Dispose();
+        _voice.Dispose();
         _sink.Dispose();
     }
 }

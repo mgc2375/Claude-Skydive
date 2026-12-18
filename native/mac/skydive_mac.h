@@ -99,6 +99,19 @@ SD_API void sd_camera_stop(void);
 typedef void (*sd_face_cb)(float cx, float cy, float w, float h, float yaw, float pitch, float roll, float confidence);
 SD_API void sd_face_track(sd_face_cb cb);
 
+// ---- voice dictation
+/// 1 = allowed, 0 = not (asks the person once when request is set).
+SD_API int sd_mic_access(int request);
+/// Speech audio as it is recorded: 16 kHz mono 16-bit, about 100 ms a block. 0 = started.
+typedef void (*sd_audio_cb)(const int16_t *samples, int count);
+SD_API int sd_mic_start(sd_audio_cb cb);
+SD_API void sd_mic_stop(void);
+/// Watch the talk key (a virtual keycode: 63 fn, 61 right option, 54 right command, 62 right control, 60 right shift,
+/// or any ordinary key such as F13 = 105): cb(1) down, cb(0) up, cb(2) another key pressed while it is held. 1 = ok.
+SD_API int sd_talk_key(int keycode, sd_tap_cb cb);
+/// The caption while talking (state 0 listening, 1 finishing, 2 a problem, 3 a message from Claude); NULL hides it.
+SD_API void sd_caption(const char *utf8, int state);
+
 // ---- self test
 SD_API void sd_test_window(void);
 SD_API char *sd_test_state(void);

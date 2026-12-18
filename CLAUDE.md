@@ -58,3 +58,10 @@ Rules for working in this repo.
   - The link stays authenticated and encrypted, and a wrong code, a tampered or a replayed frame must end the connection.
   - Losing the hand must release any held button.
   - Person-mode cursors (`Arbiter.AcquirePerson`) bypass the pauses a person causes; nothing else may.
+* Voice (`src/ClaudeSkydive.Voice`, hosts in `src/ClaudeSkydive.Host/VoiceHost.cs`, Windows `Daemon/Voice`, Mac `MacVoice.cs`):
+  - Audio leaves the machine only while the talk key is held, only with `--voice` and a key, and only to NVIDIA.
+  - The talk key is watched, never swallowed; a tap or a shortcut (another key while held) types nothing.
+  - A failed live stream is finished by the fallback from its own copy of the audio: no words are lost or guessed.
+  - Model ids come from measurements (`docs/voice.md`): change them only with a new measurement.
+  - `said` events come only from the person's talk key (here, or over the paired link): nothing else may post them,
+    since agents treat them as the person's instructions.
