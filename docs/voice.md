@@ -42,7 +42,8 @@ Two ways to reach NVIDIA, picked by itself each time you start talking:
 If live cannot connect within 3 seconds (some networks and proxies block that kind of connection), the uploads are
 used, and live is tried again after 5 minutes. If live breaks while you are talking, or has not settled the text
 5 seconds after you stop, everything you said is handed to
-the uploads, so nothing is lost.
+the uploads, so nothing is lost. An upload that fails for a passing reason is tried again twice, and if the uploads
+fail too, everything you said is played to a fresh live connection before it gives up.
 
 Measured with the uploads, on a 10.4 s recording with known words: every word right, with punctuation; words on
 screen about every 0.8 s while it played; the full text about 1.5 s after it ended. Live could not be measured from
@@ -106,7 +107,9 @@ Next to `daemon.json`. Everything is optional:
   "requests_per_minute": 35,
   "live_connect_timeout_ms": 3000,
   "live_finish_timeout_ms": 5000,
+  "live_lead_ms": 300,            // silence before your voice, so live hears the first word
   "min_hold_ms": 250,
+  "tail_ms": 250,                 // still listen this long after you let go
   "keep_mic_seconds": 20,
   "commands": true,
   "trailing_space": true,

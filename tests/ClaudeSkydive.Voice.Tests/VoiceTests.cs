@@ -149,6 +149,15 @@ public class ChunkSpeechTests
     }
 
     [Fact]
+    public async Task A_passing_error_is_tried_again()
+    {
+        var up = new FakeUploads { Status = HttpStatusCode.NotFound, Failures = 2 };
+        using var e = new ChunkSpeech(Options(), handler: up);
+        Assert.Equal("heard 500 ms", await e.TranscribeAsync(Audio.Tone(500), default));
+        Assert.Equal(3, up.Seen.Count);
+    }
+
+    [Fact]
     public async Task No_key_no_audio_sent()
     {
         var up = new FakeUploads();
@@ -164,7 +173,7 @@ public class LiveSpeechTests
     public async Task Streams_audio_and_reads_words_as_they_come()
     {
         await using var riva = await FakeRiva.StartAsync();
-        using var e = new LiveSpeech(new VoiceOptions { ApiKey = "k", GrpcUrl = riva.Url });
+        using var e = new LiveSpeech(new VoiceOptions { LiveLeadMs = 0, ApiKey = "k", GrpcUrl = riva.Url });
         await using var s = await e.StartAsync(default);
         var partials = new List<string>();
         s.Partial += p => { lock (partials) partials.Add(p); };
@@ -265,6 +274,41 @@ public class AutoSpeechTests
     }
 
     [Fact]
+    public async Task When_the_fallback_fails_too_live_hears_all_of_it()
+    {
+        var clock = new Clock();
+        var live = new FakeEngine { Name = "live", FailStart = true };
+        var chunks = new FakeEngine { Name = "chunks", FailFinish = true, FailTranscribe = true };
+        var auto = new AutoSpeech(live, chunks, () => clock.Now);
+        await using var s = await auto.StartAsync(default); // live is down: the uploads
+        s.Push(Audio.Tone(700));
+        live.FailStart = false;                             // and back by the end
+        Assert.Equal("heard 700 ms", await s.FinishAsync(default));
+    }
+
+    [Fact]
+    public async Task A_tap_while_connecting_does_not_put_live_aside()
+    {
+        var o = new VoiceOptions { ApiKey = "k", GrpcUrl = "http://127.0.0.1:1", LiveConnectTimeoutMs = 10_000 };
+        var said = new List<string>();
+        using var auto = new AutoSpeech(new LiveSpeech(o, new NeverConnects()), new FakeEngine { Name = "chunks" });
+        auto.Said += said.Add;
+        using var tap = new CancellationTokenSource(100);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => auto.StartAsync(tap.Token));
+        Assert.Empty(said);
+        Assert.NotEqual("chunks", auto.Using);
+    }
+
+    private sealed class NeverConnects : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            await Task.Delay(Timeout.Infinite, ct);
+            throw new InvalidOperationException();
+        }
+    }
+
+    [Fact]
     public async Task With_the_real_engines_a_live_stream_that_breaks_is_finished_by_the_fallback()
     {
         await using var riva = await FakeRiva.StartAsync();
@@ -306,7 +350,7 @@ public class AutoSpeechTests
         for (var i = 0; i < 12; i++) { s.Push(Audio.Tone(ms)); await Task.Delay(5); }
         using var ct = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         await s.FinishAsync(ct.Token);
-        Assert.Equal(12 * Pcm.Samples(ms) * 2, riva.AudioBytes); // every sample went up, none twice
+        Assert.Equal((Pcm.Samples(300) + 12 * Pcm.Samples(ms)) * 2, riva.AudioBytes); // the silence in front, then every sample, none twice
     }
 
     [Fact]
@@ -368,6 +412,19 @@ public class DictationTests
         Assert.Equal(new[] { "heard 1000 ms " }, r.Typed);
         Assert.Equal(1, r.Mic.Starts);
         Assert.Contains(r.Caption.Shown, s => s.StartsWith("Listening"));
+    }
+
+    [Fact]
+    public async Task The_last_word_is_kept_when_the_key_comes_up_early()
+    {
+        using var r = new Rig();
+        r.D.KeyDown();
+        r.Mic.Say(Audio.Tone(1000));
+        r.Clock.Advance(1000);
+        r.D.KeyUp();
+        r.Mic.Say(Audio.Tone(200)); // still saying it
+        await r.D.Idle;
+        Assert.Equal(new[] { "heard 1200 ms " }, r.Typed);
     }
 
     [Fact]

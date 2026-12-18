@@ -58,11 +58,11 @@ public sealed class LiveSpeech : ISpeechEngine, IDisposable
     public async Task<ISpeechSession> StartAsync(CancellationToken ct)
     {
         if (!_o.HasKey) throw new SpeechException("no NVIDIA API key (set NVIDIA_API_KEY or api_key in nvidia.json).");
-        AsyncDuplexStreamingCall<StreamingRecognizeRequest, StreamingRecognizeResponse> call;
+        ct.ThrowIfCancellationRequested();
+        var call = _client.StreamingRecognize(Headers(), cancellationToken: CancellationToken.None);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         try
         {
-            call = _client.StreamingRecognize(Headers(), cancellationToken: CancellationToken.None);
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeout.CancelAfter(_o.LiveConnectTimeoutMs);
             // The first write needs the connection: a service that cannot be reached shows here.
             await call.RequestStream.WriteAsync(new StreamingRecognizeRequest
@@ -70,10 +70,14 @@ public sealed class LiveSpeech : ISpeechEngine, IDisposable
                 StreamingConfig = new StreamingRecognitionConfig { Config = Config(), InterimResults = true },
             }, timeout.Token).ConfigureAwait(false);
         }
-        catch (RpcException ex) { throw new SpeechException($"live speech unavailable: {ex.StatusCode} {ex.Status.Detail}", ex); }
-        catch (OperationCanceledException ex) when (!ct.IsCancellationRequested) { throw new SpeechException($"live speech did not answer within {_o.LiveConnectTimeoutMs} ms", ex); }
-        catch (HttpRequestException ex) { throw new SpeechException($"live speech unavailable: {ex.Message}", ex); }
-        return new Session(call, TimeSpan.FromMilliseconds(_o.LiveFinishTimeoutMs));
+        // Let go before it connected (a tap): that says nothing about the service. gRPC reports it as its own error.
+        catch (Exception ex) when (ex is RpcException or OperationCanceledException && ct.IsCancellationRequested) { call.Dispose(); throw new OperationCanceledException(ct); }
+        catch (Exception ex) when (ex is RpcException or OperationCanceledException && timeout.IsCancellationRequested) { call.Dispose(); throw new SpeechException($"live speech did not answer within {_o.LiveConnectTimeoutMs} ms", ex); }
+        catch (RpcException ex) { call.Dispose(); throw new SpeechException($"live speech unavailable: {ex.StatusCode} {ex.Status.Detail}", ex); }
+        catch (HttpRequestException ex) { call.Dispose(); throw new SpeechException($"live speech unavailable: {ex.Message}", ex); }
+        var session = new Session(call, TimeSpan.FromMilliseconds(_o.LiveFinishTimeoutMs));
+        session.Push(new short[Pcm.Samples(Math.Max(0, _o.LiveLeadMs))]);
+        return session;
     }
 
     public async Task<string> TranscribeAsync(short[] samples, CancellationToken ct)

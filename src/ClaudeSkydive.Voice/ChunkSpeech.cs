@@ -22,6 +22,8 @@ public sealed class ChunkSpeech : ISpeechEngine, IDisposable
     internal int SettleAtPauseSeconds { get; set; } = 6;
     /// <summary>Requests kept back for final texts while updates are being sent.</summary>
     internal const int Reserve = 3;
+    /// <summary>More tries for an upload that failed for a passing reason.</summary>
+    internal const int Retries = 2;
 
     public ChunkSpeech(VoiceOptions o, RateGate? gate = null, HttpMessageHandler? handler = null)
     {
@@ -72,14 +74,16 @@ public sealed class ChunkSpeech : ISpeechEngine, IDisposable
             if (_o.HasKey) req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _o.ApiKey);
             HttpResponseMessage res;
             try { res = await _http.SendAsync(req, ct).ConfigureAwait(false); }
+            catch (HttpRequestException) when (attempt < Retries) { await Task.Delay(300 * (attempt + 1), ct).ConfigureAwait(false); continue; }
             catch (HttpRequestException ex) { throw new SpeechException($"speech service unreachable: {ex.Message}", ex); }
             catch (TaskCanceledException ex) when (!ct.IsCancellationRequested) { throw new SpeechException("speech service did not answer within 30 s", ex); }
             using (res)
             {
                 var body = await res.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-                if ((res.StatusCode is HttpStatusCode.TooManyRequests or HttpStatusCode.ServiceUnavailable) && attempt == 0)
+                // A 404 too: NVIDIA answers "no existing session found" now and then, and the next try works.
+                if (attempt < Retries && (res.StatusCode is HttpStatusCode.TooManyRequests or HttpStatusCode.RequestTimeout or HttpStatusCode.NotFound || (int)res.StatusCode >= 500))
                 {
-                    var wait = res.Headers.RetryAfter?.Delta ?? TimeSpan.FromSeconds(1);
+                    var wait = res.Headers.RetryAfter?.Delta ?? TimeSpan.FromMilliseconds(300 * (attempt + 1));
                     await Task.Delay(wait > TimeSpan.FromSeconds(5) ? TimeSpan.FromSeconds(5) : wait, ct).ConfigureAwait(false);
                     continue;
                 }
